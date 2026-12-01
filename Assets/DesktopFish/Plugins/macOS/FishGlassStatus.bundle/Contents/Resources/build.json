@@ -1,5 +1,5 @@
 {
-  "source_sha256": "67ca8858891fcadddce72bf8f43772b1572f1427e80235c4183b02699208188d",
+  "source_sha256": "fe9ca63fe7d4c703a8aa281f2ae84356643bad53a61e7d30c0d1efc5c2c2de0e",
   "architecture": "arm64",
   "minimum_macos": "12.0",
   "system_liquid_glass_macos": "26.0"

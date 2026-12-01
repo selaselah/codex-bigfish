@@ -1,0 +1,116 @@
+{
+  "irisR" : {
+    "h" : 46,
+    "w" : 48,
+    "file" : "p25d_iris_R.png",
+    "oy" : 378,
+    "ox" : 323
+  },
+  "canvasH" : 896,
+  "bangs" : {
+    "h" : 160,
+    "w" : 203,
+    "file" : "p25d_bangs.png",
+    "oy" : 245,
+    "ox" : 196
+  },
+  "sockSclera" : {
+    "h" : 55,
+    "w" : 153,
+    "file" : "p25d_sock_sclera.png",
+    "oy" : 378,
+    "ox" : 222
+  },
+  "canvasW" : 672,
+  "fullBase" : {
+    "h" : 682,
+    "w" : 446,
+    "file" : "p25d_full_base.png",
+    "oy" : 145,
+    "ox" : 120
+  },
+  "sideLocks" : {
+    "h" : 208,
+    "w" : 254,
+    "file" : "p25d_side_locks.png",
+    "oy" : 336,
+    "ox" : 186
+  },
+  "bodyCore" : {
+    "h" : 381,
+    "w" : 309,
+    "file" : "p25d_body_core.png",
+    "oy" : 445,
+    "ox" : 160
+  },
+  "headCore" : {
+    "h" : 303,
+    "w" : 333,
+    "file" : "p25d_head_core.png",
+    "oy" : 173,
+    "ox" : 144
+  },
+  "ahoge" : {
+    "h" : 67,
+    "w" : 98,
+    "file" : "p25d_ahoge.png",
+    "oy" : 146,
+    "ox" : 212
+  },
+  "irisL" : {
+    "h" : 48,
+    "w" : 42,
+    "file" : "p25d_iris_L.png",
+    "oy" : 385,
+    "ox" : 227
+  },
+  "earL" : {
+    "h" : 60,
+    "w" : 63,
+    "file" : "p25d_ear_L.png",
+    "oy" : 380,
+    "ox" : 120
+  },
+  "armL" : {
+    "h" : 137,
+    "w" : 92,
+    "file" : "p25d_arm_L.png",
+    "oy" : 488,
+    "ox" : 158
+  },
+  "blinkBand" : {
+    "h" : 72,
+    "w" : 188,
+    "file" : "p25d_blink_band.png",
+    "oy" : 368,
+    "ox" : 205
+  },
+  "whaleTail" : {
+    "h" : 171,
+    "w" : 308,
+    "file" : "p25d_whale_tail.png",
+    "oy" : 602,
+    "ox" : 258
+  },
+  "backHair" : {
+    "h" : 486,
+    "w" : 432,
+    "file" : "p25d_back_hair.png",
+    "oy" : 192,
+    "ox" : 119
+  },
+  "earR" : {
+    "h" : 101,
+    "w" : 125,
+    "file" : "p25d_ear_R.png",
+    "oy" : 341,
+    "ox" : 415
+  },
+  "armR" : {
+    "h" : 150,
+    "w" : 139,
+    "file" : "p25d_arm_R.png",
+    "oy" : 488,
+    "ox" : 347
+  }
+}

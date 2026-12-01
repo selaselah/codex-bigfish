@@ -1,0 +1,5 @@
+// Copy to Local.xcconfig and use your own registered identifiers/team.
+DEVELOPMENT_TEAM = YOURTEAMID
+COFISH_PROXY_BUNDLE_ID = com.yourteam.CoFishProxy
+// For Developer ID distribution, configure manual signing and separate
+// provisioning profiles for the App and Extension in Xcode. See README.

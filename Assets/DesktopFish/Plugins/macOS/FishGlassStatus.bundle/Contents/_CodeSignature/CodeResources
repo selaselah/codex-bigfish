@@ -4,18 +4,40 @@
 <dict>
 	<key>files</key>
 	<dict>
+		<key>Resources/CoFish-Menu.pdf</key>
+		<data>
+		Jl2+xvtiGkJAyKnt0VPpRo81FUY=
+		</data>
+		<key>Resources/CodexProxyLauncher-MIT.txt</key>
+		<data>
+		f6D0BqZJqGd86wnbNGZzs5MG5aw=
+		</data>
 		<key>Resources/build.json</key>
 		<data>
-		p2Z6Wft6ZH9qXkIc6cq7b0E8hKw=
+		twa+5PdXhOu5T3xOArvrDvmvkB0=
 		</data>
 	</dict>
 	<key>files2</key>
 	<dict>
+		<key>Resources/CoFish-Menu.pdf</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			rQyjHvA6qOvtBoS3IEyE6AfqK0BZgJWMtn1QqAZDnxU=
+			</data>
+		</dict>
+		<key>Resources/CodexProxyLauncher-MIT.txt</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			RMfupLvYb433ZqfaquXs5fk/AnWoY8TBgtKqDD/T/YE=
+			</data>
+		</dict>
 		<key>Resources/build.json</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			U7oxVaQuLPDU1KEUH/Yyzv7d4AFWPJHx8vcgitBO358=
+			GM+k9O1xJCkPNEdRvoqG1Hvbyg6EzWAv2I0PdRz8zs4=
 			</data>
 		</dict>
 	</dict>

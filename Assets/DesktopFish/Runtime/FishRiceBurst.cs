@@ -10,9 +10,16 @@ namespace DesktopFish
         public const float Duration=3.8f;
         public const int GrainCount=64;
         const int Sides=6,SeedVertices=20;
-        const float RiceLift=.051f,ServingX=.008f,ServingZ=.045f;
+        const float RiceLift=.051f,ServingX=0,ServingZ=0;
         public readonly Transform Root;
         public readonly float Started;
+        public readonly string NotificationId;
+        public readonly string ChatId;
+        public int Slot { get; internal set; }
+        public readonly Collider HitArea;
+        public bool Retained => !string.IsNullOrEmpty(NotificationId);
+        public bool Settled { get; private set; }
+        bool transientReleased;
         readonly Transform shell,lidPivot,puff,mound,bowl,ricePart,particles;
         readonly Mesh rice,puffMesh,shadow,particleMesh;
         const int ParticleCount=32;
@@ -30,12 +37,15 @@ namespace DesktopFish
 
         static float Hash(int n) { unchecked {uint v=(uint)n;v^=v>>16;v*=0x7feb352d;v^=v>>15;v*=0x846ca68b;v^=v>>16;return(v&0xffffff)/16777215f;} }
 
-        public FishRiceBurst(Transform cooker,Transform model,Transform lid,Material solid,Material vapor,Func<Mesh,Mesh> own,int seed,float time)
+        public FishRiceBurst(Transform cooker,Transform model,Transform lid,Material solid,Material vapor,Func<Mesh,Mesh> own,int seed,float time,string notificationId=null,int slot=-1,string chatId=null)
         {
+            NotificationId=notificationId;Slot=slot;ChatId=chatId;
             Started=time;Root=new GameObject("Completed rice burst "+seed).transform;
             Root.SetParent(cooker.parent,false);Root.localPosition=cooker.localPosition;Root.localRotation=cooker.localRotation;Root.localScale=cooker.localScale;
             Root.gameObject.SetActive(false);
-            floor=(Mathf.Max(FishWorkStation.GeneratorFloorHeight+.004f,cooker.localPosition.y-.02f*cooker.localScale.y)-cooker.localPosition.y)/cooker.localScale.y;
+            // Each tier has its own inherited support plane. A finished bowl
+            // lands on that same plane, not the global generator floor.
+            floor=0;
             shell=model;shell.SetParent(Root,false);shell.localPosition=Vector3.zero;shell.localRotation=Quaternion.identity;
             var steam=shell.Find("Steam");if(steam)steam.gameObject.SetActive(false);
             lidPivot=new GameObject("Popping cooker lid").transform;lidPivot.SetParent(Root,false);lidPivot.localPosition=Vector3.up*.09f;
@@ -101,6 +111,9 @@ namespace DesktopFish
             for(int j=0;j<bowlSides;j++){bowlFace(bottom,j,(j+1)%bowlSides);bowlFace(interior,(profile.Length-1)*bowlSides+(j+1)%bowlSides,(profile.Length-1)*bowlSides+j);}
             var bowlMesh=own(new Mesh{name="Serving rice bowl"});bowlMesh.vertices=bv;bowlMesh.triangles=bt;bowlMesh.colors=bc;bowlMesh.RecalculateNormals();bowlMesh.RecalculateBounds();
             bowl=Part(Root,"Rice serving bowl",bowlMesh,solid);bowl.localPosition=new Vector3(ServingX,floor,ServingZ);
+            if(Retained) {
+                var hit=bowl.gameObject.AddComponent<BoxCollider>();hit.center=new Vector3(0,.052f,0);hit.size=new Vector3(.13f,.11f,.13f);HitArea=hit;
+            }
 
             // Separate outward particles surround the whole, already filled bowl.
             var particleTriangles=new int[ParticleCount*6];
@@ -133,7 +146,8 @@ namespace DesktopFish
 
         public void Tick(float time)
         {
-            float age=Mathf.Max(0,time-Started),fade=1-Mathf.SmoothStep(0,1,Mathf.Clamp01((age-3.1f)/.7f));
+            if(Retained && Settled)return;
+            float age=Mathf.Max(0,time-Started),fade=Retained?1:1-Mathf.SmoothStep(0,1,Mathf.Clamp01((age-3.1f)/.7f));
             float shrink=Mathf.Max(.08f,fade),hop=Mathf.Clamp01((age-.28f)/.78f),reveal=Mathf.SmoothStep(0,1,Mathf.Clamp01((age-.28f)/.12f));
             Vector3 servingPosition=Vector3.Lerp(new Vector3(0,.028f,0),new Vector3(ServingX,floor,ServingZ),hop)+Vector3.up*(.21f*4*hop*(1-hop));
             float landing=Mathf.Clamp01((age-1.06f)/.22f),squash=1-.16f*Mathf.Sin(landing*Mathf.PI);
@@ -169,6 +183,14 @@ namespace DesktopFish
             float cloud=Mathf.Clamp01((age-.22f)/.55f);puff.gameObject.SetActive(age>=.22f&&age<.77f);puff.localPosition=new Vector3(.020f,0,0);puff.localScale=Vector3.one*(.70f+cloud*.65f);
             for(int i=0;i<puffColors.Length;i++)puffColors[i]=new Color(1,.98f,.90f,.72f*Mathf.Sin(cloud*Mathf.PI));puffMesh.colors=puffColors;
             for(int i=0;i<shadowColors.Length;i++)shadowColors[i]=new Color(.64f,.59f,.47f,.18f*reveal*fade*(1-.65f*Mathf.Sin(hop*Mathf.PI)));shadow.colors=shadowColors;
+            Settled=Retained && age>=1.35f;
+        }
+
+        public void ReleaseFinishedEffects(Action<Transform> release)
+        {
+            if(!Settled || transientReleased)return;
+            foreach(var node in new[]{shell,lidPivot,puff,particles})if(node)release(node);
+            transientReleased=true;
         }
     }
 }

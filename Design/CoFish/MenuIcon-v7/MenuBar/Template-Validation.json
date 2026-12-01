@@ -1,0 +1,23 @@
+[
+  {
+    "edgeAlpha" : 0,
+    "maxRGB" : 0,
+    "nonzeroAlpha" : 151,
+    "pixels" : 18,
+    "scale" : 1
+  },
+  {
+    "edgeAlpha" : 0,
+    "maxRGB" : 0,
+    "nonzeroAlpha" : 525,
+    "pixels" : 36,
+    "scale" : 2
+  },
+  {
+    "edgeAlpha" : 0,
+    "maxRGB" : 0,
+    "nonzeroAlpha" : 1121,
+    "pixels" : 54,
+    "scale" : 3
+  }
+]

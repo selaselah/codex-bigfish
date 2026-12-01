@@ -14,7 +14,7 @@ static void SetTasks(NSUInteger count) {
 static NSEvent *Mouse(NSEventType type,NSPoint p) {
     return [NSEvent mouseEventWithType:type location:[statusPanel convertPointFromScreen:p] modifierFlags:0 timestamp:0 windowNumber:statusPanel.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
 }
-static NSRect Painted(void) { return [statusPanel convertRectToScreen:[overlay convertRect:overlay.pill.frame toView:nil]]; }
+static NSRect Painted(void) { return PaintedStatusRect(statusPanel.frame); }
 static void Park(NSWindow *window,NSScreen *screen,FishTaskMode mode) {
     CancelStatusDrag();CancelEdgeReturn();CancelTaskAnimation();statusDockOffset=NSZeroPoint;SetTaskMode(mode,NO);
     NSRect v=screen.visibleFrame;[window setFrameOrigin:NSMakePoint(NSMidX(v)-156,NSMidY(v)-208)];LayoutStatus();
@@ -59,7 +59,10 @@ static void DragCase(NSWindow *window,NSScreen *screen,BOOL single,NSInteger edg
     Require(NSEqualRects(Painted(),expected),@"Release fits only the dragged status, independent of card width");
     for(int i=0;i<12;i++)LayoutStatus();Require(NSEqualRects(Painted(),expected),@"Released status stays at its drop anchor instead of returning to a centered group");
     Require(NSContainsRect(safe,Painted())&&!edgeReturnTimer&&!statusDragActive&&!applyingStatusDrag,@"Final status and tracking lifecycle are safe");Require(NSEqualSizes(window.frame.size,size)&&tasksExpanded==expanded&&taskCardsShown==shown&&fabs(NSMinY(taskScroll.contentView.bounds)-scroll)<.001,@"Scale, card mode and scroll anchor are preserved");
-    if(TaskCardsPresent()&&(edge==0||edge==1))Require(fabs(NSMidX(taskPanel.frame)-NSMidX(statusPanel.frame))>1,@"Wider cards slide independently; they do not pull the status into their center");
+    if(TaskCardsPresent()&&(edge==0||edge==1)) {
+        CGFloat x=MIN(MAX(NSMidX(Painted())-TaskPanelWidth/2,NSMinX(visible)+8),NSMaxX(visible)-TaskPanelWidth-8);
+        Require(fabs(NSMinX(taskPanel.frame)-x)<.001,@"Cards fit independently of the wider or narrower toolbar; the grabbed status keeps its own anchor");
+    }
 }
 int main(void){@autoreleasepool{
     [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];PureGeometry();NSArray<NSScreen*> *screens=NSScreen.screens;Require(screens.count>0,@"Native displays available");

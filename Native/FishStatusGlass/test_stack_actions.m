@@ -50,7 +50,7 @@ int main(void) { @autoreleasepool {
     Require([taskStack.button.accessibilityLabel containsString:@"Codex"] && ![taskStack.button.accessibilityLabel containsString:@"展开"],@"Single card announces its direct chat action");
     [taskStack.button performClick:nil];SettleTaskAnimation();
     Require(openedURLs.count==1 && [openedURLs.lastObject.absoluteString isEqualToString:[@"codex://threads/" stringByAppendingString:SID(0)]],@"One card click opens exactly its matching Codex deep link");
-    Require(!tasksExpanded && NSHeight(taskPanel.frame)==72 && taskScroll.hidden,@"Single-card click never opens a duplicate list representation");
+    Require(!tasksExpanded && NSHeight(taskPanel.frame)==80 && taskScroll.hidden,@"Single-card click keeps the same card with fixed shadow padding, never a duplicate list");
     FishGlassStatusShowTasks();SettleTaskAnimation();Require(!tasksExpanded && taskPanel.visible,@"Explicit task view also retains the one-card representation");
     CycleTaskCards();SettleTaskAnimation();Require(!taskCardsShown&&!taskPanel.visible,@"Single card can still be fully hidden");
     CycleTaskCards();SettleTaskAnimation();CheckCollapsed(1);Require(openedURLs.count==1,@"Status arrow toggles card visibility without navigating");

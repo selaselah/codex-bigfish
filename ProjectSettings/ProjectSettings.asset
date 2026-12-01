@@ -163,7 +163,7 @@ PlayerSettings:
   applicationIdentifier:
     Standalone: local.desktop.bigfatbluefish
   buildNumber:
-    Standalone: 0
+    Standalone: 2
     VisionOS: 0
     iPhone: 0
     tvOS: 0

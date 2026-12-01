@@ -1,7 +1,24 @@
 // Run in a logged-in macOS session; exercises the production AppKit views.
 // xcrun clang -fobjc-arc -framework Cocoa -framework QuartzCore \
 //   Native/FishStatusGlass/test_task_stack.m -o work/fish-task-stack-test
+#import <Cocoa/Cocoa.h>
+#define FISH_TRANSPARENT_PROXY_TESTING 1
+// Deterministic fixture pointer; never moves the user's desktop cursor.
+static NSPoint fixtureTaskMouse={-1000000,-1000000};
+#define FISH_TASK_ACTION_MOUSE_LOCATION() fixtureTaskMouse
+#ifndef FISH_MANAGER_CATALOG_PATH
+#define FISH_MANAGER_CATALOG_PATH() nil // Fixtures never read the user's real directory.
+#endif
 #import "FishGlassStatus.m"
+
+static void HoverTaskPoint(NSPoint point, NSView *view) {
+    fixtureTaskMouse=[view.window convertPointToScreen:[view convertPoint:point toView:nil]];
+    [taskActionOverlay refreshHover];
+}
+static void HoverTaskRow(FishTaskRow *row) { HoverTaskPoint(NSMakePoint(100,28),row); }
+static void LeaveTaskActions(void) {
+    fixtureTaskMouse=NSMakePoint(-1000000,-1000000);[taskActionOverlay refreshHover];
+}
 
 static void Require(BOOL condition, NSString *message) {
     if (!condition) { NSLog(@"FAIL: %@",message); exit(1); }
@@ -12,8 +29,8 @@ static void PumpFor(NSTimeInterval seconds) {
 }
 static void SettleTaskAnimation(void) {
     CFTimeInterval limit=CACurrentMediaTime()+1;
-    while((taskAnimationActive || taskStack.insertionActive || taskStack.shakeActive) && CACurrentMediaTime()<limit) PumpFor(.01);
-    Require(!taskAnimationActive && !taskAnimationTimer && !taskAnimationHost && !taskStack.insertionActive && !taskStack.insertionTimer && !taskStack.incoming && !taskStack.shakeActive && !taskStack.shakeTimer && !taskStack.pendingShake, @"Task transitions complete and release their drivers and temporary views");
+    while((taskAnimationActive || taskStack.insertionActive || taskStack.shakeActive || DockPanelsAnimating()) && CACurrentMediaTime()<limit) PumpFor(.01);
+    Require(!DockPanelsAnimating()&&!dockPanelTimer&&!taskAnimationActive && !taskAnimationTimer && !taskAnimationHost && !taskStack.insertionActive && !taskStack.insertionTimer && !taskStack.incoming && !taskStack.shakeActive && !taskStack.shakeTimer && !taskStack.pendingShake, @"Task transitions complete and release their drivers and temporary views");
 }
 static void ClickControl(NSButton *button) {
     // Legacy list tests now open the folded stack, while the status arrow's
@@ -34,29 +51,29 @@ static void SetTasks(NSUInteger count, NSString *summary) {
 static void CheckStatusGlass(void) {
     SettleTaskAnimation();
     [overlay layoutSubtreeIfNeeded];
-    Require(overlay.pill.frame.size.height==40 && overlay.pill.frame.size.width>=140, @"Status capsule keeps its accepted dimensions");
+    Require(overlay.pill.frame.size.height==40 && overlay.pluginGroup.frame.size.width==112, @"Plugin group contains exactly three icon slots at the accepted40pt height");
     if (@available(macOS 26.0, *)) {
         Require([overlay.glass isKindOfClass:NSGlassEffectView.class] && !overlay.backdrop, @"Status capsule also uses direct native glass without HUD");
         NSGlassEffectView *glass=(NSGlassEffectView *)overlay.glass;
         Require(glass.style==NSGlassEffectViewStyleRegular && !glass.tintColor && glass.alphaValue==1 && glass.cornerRadius==20, @"Status and task surfaces share Regular Liquid Glass");
         Require(glass.contentView==overlay.content, @"Status text receives native glass content treatment");
-        CGFloat scale=MAX(1,overlay.window.backingScaleFactor);
-        Require(fabs(NSMinX(glass.frame)*scale-.5)<1e-6 && fabs((NSMaxX(overlay.pill.bounds)-NSMaxX(glass.frame))*scale-.5)<1e-6, @"Status edges retain symmetric half-pixel margins");
+        Require(NSEqualRects(glass.frame,overlay.pill.bounds), @"Status glass fills the authored capsule with zero inset");
+        Require(!overlay.clipsToBounds && !overlay.pill.clipsToBounds, @"Decorative status containers allow native edge and shadow overflow");
     }
-    Require(overlay.caption.frame.size.width>=overlay.caption.cell.cellSize.width, @"Short status caption fits alongside its chevron without truncation");
-    Require(overlay.content.subviews.count==2 && [overlay.content.subviews containsObject:overlay.caption] && [overlay.content.subviews containsObject:overlay.disclosureButton], @"Status has only its caption and disclosure button, no activity dot");
-    Require(fabs([overlay.pill convertPoint:NSZeroPoint fromView:overlay.caption].x-16)<1e-6, @"Caption reclaims the dot's space with compensated16pt inset");
-    NSRect arrow=[overlay.pill convertRect:overlay.disclosureButton.bounds fromView:overlay.disclosureButton];
+    Require(overlay.caption.hidden&&!overlay.taskFilters.hidden&&NSContainsRect(overlay.toolContent.bounds,overlay.taskFilters.frame), @"Native icon filters replace the old caption and fit the toolbar");
+    Require(overlay.pluginGroup.subviews.count==3 && [overlay.toolContent.subviews containsObject:overlay.caption] && [overlay.toolContent.subviews containsObject:overlay.disclosureButton] && [overlay.pluginGroup.subviews containsObject:overlay.drawerButton] && [overlay.pluginGroup.subviews containsObject:overlay.remoteButton], @"Dock separates plugin shortcuts and the current plugin tool without an activity dot");
+    Require(fabs([overlay.toolPill convertPoint:NSZeroPoint fromView:overlay.caption].x-16)<1e-6, @"Status caption belongs to the current plugin tool group");
+    NSRect arrow=[overlay.toolPill convertRect:overlay.disclosureButton.bounds fromView:overlay.disclosureButton];
     Require([overlay.disclosureButton.accessibilityValue isEqualToString:tasksExpandUpward ? @"卡片向上展开" : @"卡片向下展开"], @"VoiceOver reports the actual expansion direction");
-    Require(overlay.disclosureButton.image && NSContainsRect(overlay.pill.bounds,arrow) && arrow.size.width==24 && arrow.size.height==24 && NSMidY(arrow)==20, @"Visible native chevron stays centered inside the status pill");
+    Require(overlay.disclosureButton.image && NSContainsRect(overlay.toolPill.bounds,arrow) && arrow.size.width==24 && arrow.size.height==24 && NSMidY(arrow)==20, @"Visible native chevron stays centered in the separate tool group");
     Require([overlay.disclosureButton.accessibilityLabel isEqualToString:tasksExpanded ? @"折叠任务列表" : (TaskCardsPresent() ? @"收缩任务卡片" : @"显示任务卡片")], @"Disclosure label follows actual expanded state");
     NSPoint arrowCenter=[overlay convertPoint:NSMakePoint(12,12) fromView:overlay.disclosureButton];
     Require([overlay hitTest:arrowCenter]==overlay.disclosureButton, @"Disclosure receives its own clicks despite the caption hit target");
     Require([petWindow.accessibilityChildren containsObject:overlay.disclosureButton], @"Disclosure is directly accessible from the pet window");
-    Require(NSEqualRects(overlay.taskButton.frame,overlay.pill.frame), @"Status hit target retains the complete capsule");
+    Require(NSContainsRect([overlay convertRect:overlay.pluginGroup.bounds fromView:overlay.pluginGroup],overlay.taskButton.frame)&&!NSIntersectsRect([overlay convertRect:overlay.toolPill.bounds fromView:overlay.toolPill],overlay.taskButton.frame), @"Bubble app hit target remains separate from its tools");
 }
 static void CheckPlacement(void) {
-    NSRect pill=[statusPanel convertRectToScreen:[overlay convertRect:overlay.pill.frame toView:nil]];
+    NSRect pill=PaintedStatusRect(statusPanel.frame);
     NSRect screen=PetDockScreen().visibleFrame;
     Require(tasksExpandUpward, @"Task cards always expand upward regardless of the pet's screen half");
     Require(NSMidY(pill)<NSMidY(PetDockFrame()), @"Status always stays at the foot of the pet");
@@ -75,16 +92,19 @@ static void CheckPlacement(void) {
 static void CheckRowEdges(FishTaskRow *row) {
     [row layoutSubtreeIfNeeded];
     if (@available(macOS 26.0, *)) {
-        Require(fabs(NSMinX(row.glass.frame)*MAX(1,row.window.backingScaleFactor)-.5)<1e-6, @"Left glass edge keeps half a backing pixel inside the row");
-        Require(fabs((NSMaxX(row.bounds)-NSMaxX(row.glass.frame))*MAX(1,row.window.backingScaleFactor)-.5)<1e-6, @"Right glass edge keeps the same half-pixel margin");
+        Require(NSEqualRects(row.glass.frame,row.bounds), @"Task glass fills the authored row with zero inset");
+        Require(!row.clipsToBounds, @"Decorative card row does not clip its own glass shadow");
         NSGlassEffectView *glass=(NSGlassEffectView *)row.glass;
-        Require(glass.style==NSGlassEffectViewStyleRegular && !glass.tintColor && glass.cornerRadius==28, @"Native Regular Liquid Glass matches the slimmer capsule");
+        Require(glass.style==NSGlassEffectViewStyleRegular && glass.cornerRadius==28, @"Native Regular Liquid Glass matches the slimmer capsule");
+        NSColor *expected=row.completed?[NSColor.systemGreenColor colorWithAlphaComponent:.28]:(row.waiting?[NSColor.systemBlueColor colorWithAlphaComponent:.28]:nil);
+        Require(expected?[glass.tintColor isEqual:expected]:!glass.tintColor,
+            @"Completed cards are green, waiting cards blue, and working cards untinted");
         // AppKit can render this view without exposing a CALayer.
         Require(!row.backdrop && glass.alphaValue==1 && (!glass.layer || glass.layer.opacity==1), @"Direct system glass has no extra HUD backing or opacity override");
         Require(glass.contentView==row.content, @"Text receives the native glass content treatment");
         for (NSView *view in row.subviews) Require(![view isKindOfClass:NSVisualEffectView.class], @"No legacy material sibling on the Liquid Glass path");
     }
-    Require(fabs([row convertPoint:NSZeroPoint fromView:row.titleLabel].x-16)<1e-6 && fabs([row convertPoint:NSZeroPoint fromView:row.messageLabel].x-16)<1e-6, @"Half-pixel compensation preserves the compact16pt text inset");
+    Require(fabs([row convertPoint:NSZeroPoint fromView:row.titleLabel].x-16)<1e-6 && fabs([row convertPoint:NSZeroPoint fromView:row.messageLabel].x-16)<1e-6, @"Zero-inset glass preserves the compact16pt text inset");
     Require(NSEqualRects(row.button.frame,row.bounds), @"Hit target keeps the full original card bounds");
 }
 static void CheckCollapsed(NSUInteger count) {
@@ -96,10 +116,10 @@ static void CheckCollapsed(NSUInteger count) {
     Require(taskScroll.hidden && !taskStack.hidden, @"Collapsed content selection");
     Require(taskStack.expandsUpward==tasksExpandUpward, @"Stack backing layers follow the expansion direction");
     Require(tasksExpandUpward ? NSMinY(taskStack.front.frame)==8 : NSMaxY(taskStack.front.frame)==NSMaxY(taskStack.bounds)-8, @"Front card stays nearest the status bar");
-    Require(taskPanel.frame.size.width==350 && taskPanel.frame.size.height == 72+(MIN(count,3)-1)*6, @"Slimmer stack canvas");
+    Require(taskPanel.frame.size.width==350 && taskPanel.frame.size.height == 80+(MIN(count,3)-1)*6, @"Stack canvas includes fixed8pt transparent shadow room");
     Require(taskStack.front.frame.size.width==330 && taskStack.front.frame.size.height==56, @"Slimmer330x56pt task card");
     for (NSView *child in taskStack.subviews) Require(![child isKindOfClass:NSTextField.class], @"No separate visual task count");
-    Require([taskStack.button.accessibilityLabel containsString:[NSString stringWithFormat:@"%lu 项",(unsigned long)count]], @"Task count remains available to VoiceOver");
+    Require([taskStack.button.accessibilityLabel containsString:[NSString stringWithFormat:@"%lu 项",(unsigned long)MIN(count,ActiveTaskPageSize)]], @"Current page task count remains available to VoiceOver");
     NSUInteger backs=0;
     for (NSView *back in taskStack.backs) if (!back.hidden) {
         backs++;
@@ -139,7 +159,8 @@ static void CheckStatusDrag(NSButton *control) {
     [button mouseDragged:StatusMouse(NSEventTypeLeftMouseDragged,NSMakePoint(start.x+2,start.y+1))];
     [button mouseUp:StatusMouse(NSEventTypeLeftMouseUp,NSMakePoint(start.x+2,start.y+1))];
     SettleTaskAnimation();
-    Require(!tasksExpanded && taskCardsShown==expanded && NSEqualRects(PetDockFrame(),dock) && NSEqualRects(statusPanel.frame,status), @"A click with minor jitter steps expanded to folded or folded to hidden with a fixed dock/status");
+    if(control==overlay.taskButton)Require(tasksExpanded==expanded&&taskCardsShown&&NSEqualRects(PetDockFrame(),dock),@"Bubble app selection never runs its collapse tool; small jitter remains a click");
+    else Require(!tasksExpanded && taskCardsShown==expanded && NSEqualRects(PetDockFrame(),dock) && NSEqualRects(statusPanel.frame,status), @"Tool click with minor jitter steps expanded to folded or folded to hidden with a fixed dock/status");
     SetTaskMode(expanded ? FishTaskExpanded : FishTaskFolded,YES);SettleTaskAnimation();
     Require(tasksExpanded==expanded && NSEqualRects(petWindow.frame,parent), @"Restoring the previous card mode restores the exact reserved avatar frame");
 }
@@ -211,7 +232,7 @@ static void CheckThreeStates(BOOL lowerHalf) {
     SetTasks(3,@"三态检查");
     NSRect hiddenPet=petWindow.frame,bar=statusPanel.frame;
     Require(!TaskCardsPresent() && !taskPanel.visible && fabs(petTaskOffset)==8, @"Hidden state shows no cards with8pt extra avatar-to-status spacing");
-    NSRect pill=[statusPanel convertRectToScreen:[overlay convertRect:overlay.pill.frame toView:nil]];
+    NSRect pill=PaintedStatusRect(statusPanel.frame);
     CGFloat expectedCenter=NSMinY(hiddenPet)+41;
     Require(fabs(NSMidY(pill)-expectedCenter)<1e-6, @"Fixed foot anchor and hidden8pt spacing stay the same in both screen halves");
     [overlay.disclosureButton performClick:nil];
@@ -267,7 +288,7 @@ int main(void) { @autoreleasepool {
     ClickControl(taskStack.button);
     Require(tasksExpanded && taskStack.hidden && !taskScroll.hidden, @"Click stack to expand");
     CheckPlacement();
-    Require(taskPanel.frame.size.height==332 && taskRows.count==64, @"Scrollable expanded list retains every task");
+    Require(taskPanel.frame.size.height==340 && taskRows.count==5 && taskData.count==64 && ActiveTaskPageCount()==13, @"The first page renders five cards with fixed shadow room while every notification remains reachable");
     if (@available(macOS 26.0, *)) {
         Require([taskScroll.documentView isKindOfClass:NSGlassEffectContainerView.class], @"Expanded cards share native glass sampling");
         NSGlassEffectContainerView *group=(NSGlassEffectContainerView *)taskScroll.documentView;
@@ -276,7 +297,8 @@ int main(void) { @autoreleasepool {
     Require(NSEqualRects(taskListSurface.bounds,taskDocument.frame), @"Glass sampling surface follows the full scroll document");
     for (FishTaskRow *row in taskRows.allValues) CheckRowEdges(row);
     Require([petWindow.accessibilityChildren containsObject:taskScroll], @"Expanded rows are accessible");
-    [taskScroll.contentView scrollToPoint:NSMakePoint(0,120)];
+    CGFloat savedOffset=MIN(120,MAX(0,NSHeight(taskDocument.bounds)-NSHeight(taskScroll.contentView.bounds)));
+    [taskScroll.contentView scrollToPoint:NSMakePoint(0,savedOffset)];
     ClickControl(overlay.disclosureButton);
     SetTasks(64,@"新的公开进度");
     CheckCollapsed(64);
@@ -285,7 +307,7 @@ int main(void) { @autoreleasepool {
     Require(tasksExpanded, @"Status chevron expands the task list");
     CheckPlacement();
     CGFloat distance=NSMinY(taskScroll.contentView.bounds);
-    Require(fabs(distance-120)<.001, @"Collapsing and live updates preserve scroll position");
+    Require(fabs(distance-savedOffset)<.001, @"Collapsing and live updates preserve the current page scroll position");
     // A real AppKit local event takes the same outside-click monitor path.
     NSEvent *event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
         location:NSMakePoint(156,NSHeight(window.contentView.bounds)-20) modifierFlags:0 timestamp:0
@@ -294,6 +316,7 @@ int main(void) { @autoreleasepool {
     SettleTaskAnimation();
     CheckCollapsed(64);
     CheckStatusDrag(overlay.taskButton);
+    CheckStatusDrag(overlay.statusButton);
     ClickControl(overlay.disclosureButton);
     CheckStatusDrag(overlay.disclosureButton);
     ClickControl(overlay.disclosureButton);
@@ -308,15 +331,16 @@ int main(void) { @autoreleasepool {
     ClickControl(overlay.disclosureButton);
     CheckPlacement();
     Require(tasksExpanded && NSEqualPoints(window.frame.origin,low), @"Expanding upward never lifts the pet");
-    [taskScroll.contentView scrollToPoint:NSMakePoint(0,120)];
+    savedOffset=MIN(120,MAX(0,NSHeight(taskDocument.bounds)-NSHeight(taskScroll.contentView.bounds)));
+    [taskScroll.contentView scrollToPoint:NSMakePoint(0,savedOffset)];
     NSPoint high=NSMakePoint(NSMaxX(screen)-window.frame.size.width-10,NSMaxY(screen)-window.frame.size.height-20);
     [window setFrameOrigin:high];
     CheckPlacement();
     Require(tasksExpandUpward && tasksExpanded && NSEqualPoints(window.frame.origin,high), @"High pet keeps its position with status below and cards still above");
-    Require(fabs(NSMinY(taskScroll.contentView.bounds)-120)<.001, @"Moving into the upper half keeps the same bottom-anchor scroll distance");
+    Require(fabs(NSMinY(taskScroll.contentView.bounds)-savedOffset)<.001, @"Moving into the upper half keeps the same bottom-anchor page scroll distance");
     [window setFrameOrigin:low];
     CheckPlacement();
-    Require(fabs(NSMinY(taskScroll.contentView.bounds)-120)<.001, @"Returning to upward expansion restores the same scroll distance");
+    Require(fabs(NSMinY(taskScroll.contentView.bounds)-savedOffset)<.001, @"Returning to upward expansion restores the same page scroll distance");
     ClickControl(overlay.disclosureButton);
     CheckCollapsed(64);
     Require(NSEqualSizes(window.frame.size,parentFrame.size), @"Bottom placement never shrinks the pet");
@@ -364,6 +388,6 @@ int main(void) { @autoreleasepool {
     PumpFor(.35);
     Require(!taskPanel && !taskStack && !taskListSurface && !statusPanel && !outsideClickMonitor && !localClickMonitor && !taskAnimationActive && !taskAnimationTimer && !taskAnimationHost && !taskAnimationEntries, @"Destroy releases views, event monitors and in-flight animation without late callbacks");
     [window orderOut:nil];
-    NSLog(@"PASS: status always below and cards always upward in both screen halves and across midpoint drag/release; hidden8pt/folded-16pt spacing, three states with fixed status/shared card edge, arrow cycle, hidden-update preference, reversible live animation, intermediate frames, queued snapshots, drag/hide/destroy cancellation and immediate path; anchored scroll/no resizing/caption-chevron drag/click/count0/1/2/3/6/64/outside/AX/focus/Regular glass/half-pixel/hide/empty/cleanup");
+    NSLog(@"PASS: status always below and cards always upward in both screen halves and across midpoint drag/release; hidden8pt/folded-16pt spacing, three states with fixed status/shared card edge, arrow cycle, hidden-update preference, reversible live animation, intermediate frames, queued snapshots, drag/hide/destroy cancellation and immediate path; anchored scroll/no resizing/caption-chevron drag/click/count0/1/2/3/6/64/outside/AX/focus/Regular glass/zero-inset/hide/empty/cleanup");
     return 0;
 } }

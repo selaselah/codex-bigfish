@@ -85,16 +85,17 @@ namespace DesktopFish
         readonly List<Pot> pots = new List<Pot>();
         readonly List<Supply> supplies=new List<Supply>();
         readonly Transform[] generatorPlugs=new Transform[2],generatorOutlets=new Transform[2];
-        readonly bool persistPowerUpgrades;
-        const string PowerUpgradeKey="RebuiltBigFish.PowerStripUpgradeMask.v1";
         int powerUpgradeMask;
         readonly System.Random styleRandom;
         readonly int[] styleOrder = new int[CookerStyleCount];
         int nextStyle = CookerStyleCount, lastStyle = -1;
         bool disposed,workingShown;
         readonly List<FishRiceBurst> riceBursts=new List<FishRiceBurst>();
+        readonly Dictionary<string,ResumeSlot> resumedSlots=new Dictionary<string,ResumeSlot>();
+        readonly Dictionary<Transform,SlotDrop> slotDrops=new Dictionary<Transform,SlotDrop>();
+        float layoutTime;
         int riceSequence;
-        bool completionLayoutDirty;
+        bool completionLayoutDirty, settleSlotsPending;
         IReadOnlyList<string> lastTaskIds;
         int lastBoundCount=-1;
         public int CookerCount => pots.Count;
@@ -114,20 +115,86 @@ namespace DesktopFish
         public CookerStyle CookerStyleAt(int index) => pots[index].style;
         public string CookerTaskIdAt(int index) => pots[index].taskId;
         public Collider CookerHitAreaAt(int index) => pots[index].hitArea;
+        public string CompletedTaskIdAt(int index) => riceBursts[index].NotificationId;
+        public Collider CompletedTaskHitAreaAt(int index) => riceBursts[index].HitArea;
+        public int CookerSlotAt(int index) => pots[index].slot;
+        public int CompletedSlotAt(int index) => riceBursts[index].Slot;
+
+        public void BindTasks(IReadOnlyList<FishTaskItem> tasks)
+        {
+            var ids=new List<string>();foreach(var task in tasks)ids.Add(task.session_id);
+            BindTaskIds(ids);
+            foreach(var pot in pots)foreach(var task in tasks)if(pot.taskId==task.session_id){pot.turnId=task.turn_id;break;}
+        }
+
+        // A completion has an identity independent of the current work count.
+        // Synchronize before Arrange can remove the finished task's own pot.
+        public void SyncCompletedTasks(IReadOnlyList<FishTaskItem> completed,float time)
+        {
+            if(disposed)return;
+            var keep=new HashSet<string>();foreach(var item in completed)keep.Add(item.session_id);
+            for(int i=riceBursts.Count-1;i>=0;i--)
+                if(riceBursts[i].Retained && !keep.Contains(riceBursts[i].NotificationId)) {
+                    var removed=riceBursts[i];
+                    if(!string.IsNullOrEmpty(removed.ChatId)) {
+                        slotDrops.TryGetValue(removed.Root,out var drop);
+                        resumedSlots[removed.ChatId]=new ResumeSlot{slot=removed.Slot,position=removed.Root.localPosition,drop=drop};
+                    }
+                    ReleaseHierarchy(riceBursts[i].Root);riceBursts.RemoveAt(i);completionLayoutDirty=true;settleSlotsPending=true;
+                    lastBoundCount=-1;
+                }
+            foreach(var item in completed) {
+                bool exists=false;foreach(var burst in riceBursts)if(burst.NotificationId==item.session_id){exists=true;break;}
+                if(exists)continue;
+                int found=pots.FindIndex(p=>p.taskId==item.chat_id && (string.IsNullOrEmpty(item.turn_id)||p.turnId==item.turn_id));
+                bool animate=found>=0;
+                var pot=animate?pots[found]:CreatePot(pots.Count+riceBursts.Count);
+                var result=new FishRiceBurst(pot.root,pot.wobble,pot.lid,solid,vapor,Own,++riceSequence,
+                    animate?time:time-FishRiceBurst.Duration,item.session_id,pot.slot,item.chat_id);
+                TransferDrop(pot.root,result.Root);riceBursts.Add(result);
+                if(animate)pots.RemoveAt(found);
+                ReleaseHierarchy(pot.root);lastBoundCount=-1;completionLayoutDirty=true;
+            }
+        }
+
+        public bool IsCompletedTask(string id)
+        {
+            foreach(var burst in riceBursts)if(burst.Retained && burst.NotificationId==id)return true;
+            return false;
+        }
 
         // Message recency changes the card order, not the identity of a cooker.
         public void BindTaskIds(IReadOnlyList<string> ids)
         {
-            if(ReferenceEquals(ids,lastTaskIds) && lastBoundCount==pots.Count)return;
+            if(ReferenceEquals(ids,lastTaskIds) && lastBoundCount==pots.Count&&!settleSlotsPending)return;
             lastTaskIds=ids;lastBoundCount=pots.Count;
             var remaining=new HashSet<string>(ids ?? Array.Empty<string>());
+            foreach(string id in new List<string>(resumedSlots.Keys))if(!remaining.Contains(id))resumedSlots.Remove(id);
             foreach(var p in pots)if(string.IsNullOrEmpty(p.taskId)||!remaining.Remove(p.taskId))p.taskId=null;
-            if(ids==null)return;
-            int slot=0;
-            foreach(string id in ids)if(!string.IsNullOrEmpty(id)&&remaining.Remove(id)) {
-                while(slot<pots.Count&&!string.IsNullOrEmpty(pots[slot].taskId))slot++;
-                if(slot==pots.Count)break;pots[slot++].taskId=id;
+            bool relocated=false;
+            foreach(string id in ids??Array.Empty<string>())if(!string.IsNullOrEmpty(id)&&remaining.Remove(id)) {
+                Pot selected=null;
+                if(resumedSlots.TryGetValue(id,out var previous)) {
+                    selected=pots.Find(p=>string.IsNullOrEmpty(p.taskId)&&p.slot==previous.slot);
+                    if(selected==null&&!SlotUsed(previous.slot)) {
+                        selected=pots.Find(p=>string.IsNullOrEmpty(p.taskId));
+                        if(selected!=null)selected.slot=previous.slot;
+                    }
+                    if(selected!=null&&selected.slot==previous.slot) {
+                        selected.root.localPosition=previous.position;
+                        if(previous.drop!=null)slotDrops[selected.root]=previous.drop;
+                        relocated=true;
+                    }
+                    resumedSlots.Remove(id);
+                }
+                if(selected==null)selected=pots.Find(p=>string.IsNullOrEmpty(p.taskId));
+                if(selected==null)break;selected.taskId=id;
             }
+            // Restore resumed chats before gravity: a one-for-one bowl-to-pot
+            // replacement keeps its anchor and any in-flight drop. Otherwise
+            // only nearby higher-row actors fall into the released vacancies.
+            if(settleSlotsPending){SettleSlots();settleSlotsPending=false;relocated=true;}
+            if(relocated)Arrange(pots.Count);
         }
 
         public bool TryGetCookerTask(Ray ray,out string taskId)
@@ -137,7 +204,27 @@ namespace DesktopFish
                 p.hitArea.Raycast(ray,out RaycastHit hit,nearest)) {
                 nearest=hit.distance;taskId=p.taskId;found=true;
             }
+            foreach(var burst in riceBursts)if(burst.Retained && burst.HitArea && burst.HitArea.gameObject.activeInHierarchy &&
+                burst.HitArea.Raycast(ray,out RaycastHit hit,nearest)) {
+                nearest=hit.distance;taskId=burst.NotificationId;found=true;
+            }
             return found;
+        }
+
+        sealed class SlotDrop {
+            public Vector3 from,target;
+            public float started,fall,initialVelocity,acceleration,velocity;
+        }
+        sealed class ResumeSlot {
+            public int slot;
+            public Vector3 position;
+            public SlotDrop drop;
+        }
+        sealed class PileActor {
+            public Pot pot;
+            public FishRiceBurst rice;
+            public Transform Root => pot!=null?pot.root:rice.Root;
+            public int Slot {get=>pot!=null?pot.slot:rice.Slot;set{if(pot!=null)pot.slot=value;else rice.Slot=value;}}
         }
 
         sealed class Pot
@@ -151,6 +238,8 @@ namespace DesktopFish
             public CookerStyle style;
             public float cableSeed;
             public string taskId;
+            public string turnId;
+            public int slot;
             public BoxCollider hitArea;
         }
 
@@ -169,8 +258,9 @@ namespace DesktopFish
             // Keep appearance randomness separate from the mascot's blink and
             // gesture RNG. A seed is optional for repeatable editor previews.
             styleRandom = cookerSeed.HasValue ? new System.Random(cookerSeed.Value) : new System.Random();
-            persistPowerUpgrades=!Application.isEditor&&!cookerSeed.HasValue&&initialPowerUpgradeMask<0;
-            powerUpgradeMask=initialPowerUpgradeMask>=0?initialPowerUpgradeMask:(persistPowerUpgrades?PlayerPrefs.GetInt(PowerUpgradeKey,0):0);
+            // Upgrades last for this station's run only. A fresh launch starts
+            // with4/5-way strips and upgrades again if its live jobs need them.
+            powerUpgradeMask=Mathf.Clamp(initialPowerUpgradeMask,0,3);
             if (!shader) shader = Shader.Find("DesktopFish/WorkProps");
             if (!shader) throw new InvalidOperationException("Work-prop shader is missing from the player.");
             solid = new Material(shader) { name = "Generator and rice cookers" };
@@ -278,9 +368,11 @@ namespace DesktopFish
         public void Tick(float time, float weight, int activeCount, bool retainForActiveJobs=false)
         {
             if (disposed) return;
+            layoutTime=time;AdvanceDrops(time);
             for(int i=riceBursts.Count-1;i>=0;i--) {
-                if(time-riceBursts[i].Started>=FishRiceBurst.Duration){ReleaseHierarchy(riceBursts[i].Root);riceBursts.RemoveAt(i);}
-                else riceBursts[i].Tick(time);
+                var burst=riceBursts[i];
+                if(!burst.Retained && time-burst.Started>=FishRiceBurst.Duration){ReleaseHierarchy(burst.Root);riceBursts.RemoveAt(i);completionLayoutDirty=true;settleSlotsPending=true;}
+                else {burst.Tick(time);burst.ReleaseFinishedEffects(ReleaseHierarchy);}
             }
             // A completion gesture pauses cranking, not the remaining jobs.
             bool wasWorking=workingShown;
@@ -288,6 +380,7 @@ namespace DesktopFish
             root.gameObject.SetActive(working||powerUpgradeMask!=0||riceBursts.Count>0);
             machine.gameObject.SetActive(working);footing.gameObject.SetActive(working);crank.gameObject.SetActive(working);
             foreach(var p in pots)p.root.gameObject.SetActive(working);
+            if(completionLayoutDirty && !working){Arrange(activeCount);completionLayoutDirty=false;foreach(var p in pots)p.root.gameObject.SetActive(false);}
             if(!working) {
                 if(activeCount==0&&pots.Count>0)Arrange(0);
                 for(int i=0;i<supplies.Count;i++) {
@@ -436,7 +529,8 @@ namespace DesktopFish
                 int index=pots.Count-1;
                 if(remaining!=null)for(int j=pots.Count-1;j>=0;j--)if(!string.IsNullOrEmpty(pots[j].taskId)&&!remaining.Contains(pots[j].taskId)){index=j;break;}
                 var p=pots[index];
-                riceBursts.Add(new FishRiceBurst(p.root,p.wobble,p.lid,solid,vapor,Own,++riceSequence,time));
+                var result=new FishRiceBurst(p.root,p.wobble,p.lid,solid,vapor,Own,++riceSequence,time,null,p.slot,p.taskId);
+                TransferDrop(p.root,result.Root);riceBursts.Add(result);
                 pots.RemoveAt(index);ReleaseHierarchy(p.root);
             }
             completionLayoutDirty|=completed>0;
@@ -446,6 +540,7 @@ namespace DesktopFish
 
         void ReleaseHierarchy(Transform node)
         {
+            slotDrops.Remove(node);
             foreach(var f in node.GetComponentsInChildren<MeshFilter>(true)){meshes.Remove(f.sharedMesh);Release(f.sharedMesh);}
             Release(node.gameObject);
         }
@@ -455,7 +550,8 @@ namespace DesktopFish
             if(pots.Count!=count)lastBoundCount=-1;
             // Two generator outlets feed direct cookers first, then power strips.
             // Upgraded eight/ten-way strips remain even after job counts fall.
-            // Additional rows scale together; no jobs are silently omitted.
+            // More jobs form an overlapping pile at the original prop size;
+            // no cookers or retained rice bowls are silently omitted.
             while(pots.Count>count)
             {
                 var p=pots[pots.Count-1];
@@ -463,28 +559,113 @@ namespace DesktopFish
                 ReleaseHierarchy(p.root);pots.RemoveAt(pots.Count-1);
             }
             while(pots.Count<count) pots.Add(CreatePot(pots.Count));
-            int columns=Mathf.Min(count<=6?3:4,Mathf.Max(1,count)),rows=Mathf.CeilToInt(count/(float)columns);
-            // Make a few cookers substantially larger; only shrink when their
-            // combined footprint needs to fit the available width or height.
-            float size=Mathf.Min(1.75f,.90f/(.137f+(columns-1)*.155f),.26f/(.10f+Mathf.Max(0,rows-1)*.085f));
             for(int i=0;i<count;i++)
             {
-                int row=i/columns,column=i%columns,inRow=Mathf.Min(columns,count-row*columns);
                 var p=pots[i];
-                p.root.localPosition=new Vector3((column-(inRow-1)*.5f)*.155f*size+((count>=3||powerUpgradeMask!=0)?.20f:0),.085f+row*.085f*size,.430f-row*.025f);
-                p.root.localScale=Vector3.one*size;
+                SetSlot(p.root,p.slot);
                 // Electric pulse travels in station coordinates, independent of pot scaling.
-                p.spark.localScale=Vector3.one/size;
+                p.spark.localScale=Vector3.one/p.root.localScale.x;
             }
+            for(int i=0;i<riceBursts.Count;i++)SetSlot(riceBursts[i].Root,riceBursts[i].Slot);
             PlanPower(count);
             foreach(var p in pots){p.cableStart=root.InverseTransformPoint(p.source.position);UpdateCable(p);}
         }
 
+        // Vacancies travel upward within their own heap. Prefer the nearest
+        // occupied higher row, then the smallest lateral move; never slide a
+        // same-row neighbour sideways or reshuffle an unrelated heap.
+        void SettleSlots()
+        {
+            var actors=new Dictionary<int,PileActor>();
+            foreach(var p in pots)actors.Add(p.slot,new PileActor{pot=p});
+            foreach(var burst in riceBursts)actors.Add(burst.Slot,new PileActor{rice=burst});
+            var heaps=new SortedSet<int>();foreach(int slot in actors.Keys)heaps.Add(slot/9);
+            var vacancyDelay=new Dictionary<int,float>();
+            foreach(int heap in heaps)for(int place=0;place<8;place++) {
+                int target=heap*9+place;if(actors.ContainsKey(target))continue;
+                int row=SlotRow(place),bestRow=int.MaxValue,best=-1;float bestDistance=float.PositiveInfinity;
+                foreach(var pair in actors) {
+                    if(pair.Key/9!=heap)continue;
+                    int candidateRow=SlotRow(pair.Key%9);if(candidateRow<=row)continue;
+                    float distance=Mathf.Abs(SlotPosition(pair.Key).x-SlotPosition(target).x);
+                    if(candidateRow<bestRow||(candidateRow==bestRow&&(distance<bestDistance-1e-6f||(Mathf.Abs(distance-bestDistance)<1e-6f&&pair.Key<best)))) {
+                        best=pair.Key;bestRow=candidateRow;bestDistance=distance;
+                    }
+                }
+                if(best<0)continue;
+                var actor=actors[best];actors.Remove(best);actors.Add(target,actor);actor.Slot=target;
+                vacancyDelay.TryGetValue(target,out float delay);
+                StartDrop(actor.Root,SlotPosition(target),delay);
+                vacancyDelay[best]=delay+.055f;
+            }
+        }
+
+        void StartDrop(Transform item,Vector3 target,float delay)
+        {
+            float velocity=0;
+            if(slotDrops.TryGetValue(item,out var current)){velocity=Mathf.Min(0,current.velocity);delay=0;}
+            float height=Mathf.Max(0,item.localPosition.y-target.y);
+            const float gravity=4.5f;
+            float fall=Mathf.Clamp((velocity+Mathf.Sqrt(velocity*velocity+2*gravity*height))/gravity,.18f,.48f);
+            slotDrops[item]=new SlotDrop{from=item.localPosition,target=target,started=layoutTime+delay,fall=fall,
+                initialVelocity=velocity,velocity=velocity,acceleration=2*(target.y-item.localPosition.y-velocity*fall)/(fall*fall)};
+        }
+        void TransferDrop(Transform from,Transform to)
+        {
+            if(!slotDrops.TryGetValue(from,out var drop))return;
+            slotDrops.Remove(from);slotDrops[to]=drop;
+        }
+        void AdvanceDrops(float time)
+        {
+            if(slotDrops.Count==0)return;
+            var finished=new List<Transform>();
+            foreach(var pair in slotDrops) {
+                var item=pair.Key;var drop=pair.Value;float age=time-drop.started;
+                if(!item){finished.Add(item);continue;}
+                if(age<0){item.localPosition=drop.from;continue;}
+                const float settle=.18f;
+                if(age>=drop.fall+settle){item.localPosition=drop.target;finished.Add(item);continue;}
+                float fraction=Mathf.Clamp01(age/drop.fall);
+                var position=Vector3.Lerp(drop.from,drop.target,Mathf.SmoothStep(0,1,fraction));
+                if(age<drop.fall) {
+                    position.y=drop.from.y+drop.initialVelocity*age+.5f*drop.acceleration*age*age;
+                    drop.velocity=drop.initialVelocity+drop.acceleration*age;
+                } else {
+                    float landing=(age-drop.fall)/settle;
+                    position.y=drop.target.y+.008f*Mathf.Sin(Mathf.PI*landing)*(1-landing);
+                    drop.velocity=0;
+                }
+                item.localPosition=position;
+            }
+            foreach(var item in finished)slotDrops.Remove(item);
+        }
+
+        bool SlotUsed(int slot) {
+            foreach(var p in pots)if(p.slot==slot)return true;
+            foreach(var burst in riceBursts)if(burst.Slot==slot)return true;
+            return false;
+        }
+        int FreeSlot() { int slot=0;while(SlotUsed(slot))slot++;return slot; }
+        static int SlotRow(int place) => place<3?0:place<6?1:place<8?2:3;
+        static Vector3 SlotPosition(int slot)
+        {
+            int pile=slot/9,place=slot%9;
+            float column=place<6?place%3-1:place<8?place-6-.5f:0;
+            // New heaps stay in front; a locally emptied slot need not make
+            // actors in another heap jump backward or change their scale.
+            float forward=1.20f*pile/(pile+4f);
+            return new Vector3(.20f+column*.155f*1.75f,.085f+SlotRow(place)*.170f,.430f+forward);
+        }
+        void SetSlot(Transform item,int slot)
+        {
+            if(!slotDrops.ContainsKey(item))item.localPosition=SlotPosition(slot);
+            item.localScale=Vector3.one*1.75f;
+        }
+
         void PlanPower(int count) {
             int extra=Mathf.Max(0,Mathf.CeilToInt((count-18)/9f));
-            int a=Mathf.Min(8,(count+1)/2),b=Mathf.Min(extra>0?9:10,count-a),before=powerUpgradeMask;
+            int a=Mathf.Min(8,(count+1)/2),b=Mathf.Min(extra>0?9:10,count-a);
             if(a>=4)powerUpgradeMask|=1;if(b>=5)powerUpgradeMask|=2;
-            if(before!=powerUpgradeMask&&persistPowerUpgrades){PlayerPrefs.SetInt(PowerUpgradeKey,powerUpgradeMask);PlayerPrefs.Save();}
             while(supplies.Count<2+extra)supplies.Add(CreateSupply(supplies.Count,10));
             for(int i=0;i<supplies.Count;i++) {
                 var supply=supplies[i];int capacity=i==0?((powerUpgradeMask&1)!=0?8:4):i==1?((powerUpgradeMask&2)!=0?10:5):10;
@@ -639,7 +820,7 @@ namespace DesktopFish
 
         Pot CreatePot(int index)
         {
-            var p=new Pot {root=Child(root,"Rice cooker "+(index+1)),style=PickStyle(),cableSeed=index*1.73f};
+            var p=new Pot {root=Child(root,"Rice cooker "+(index+1)),style=PickStyle(),cableSeed=index*1.73f,slot=FreeSlot()};
             p.wobble=Child(p.root,"Cooker wobble");
             BuildCooker(p);
             // Only the shell/handles/lid are clickable; steam, wires and sparks
@@ -666,7 +847,7 @@ namespace DesktopFish
             }
             p.steam.triangles=triangles.ToArray();var normals=new Vector3[p.steamVertices.Length];for(int j=0;j<normals.Length;j++)normals[j]=Vector3.forward;p.steam.normals=normals;
             var steam=Child(p.wobble,"Steam");steam.gameObject.AddComponent<MeshFilter>().sharedMesh=p.steam;steam.gameObject.AddComponent<MeshRenderer>().sharedMaterial=vapor;
-            return p;
+            SetSlot(p.root,p.slot);return p;
         }
 
         CookerStyle PickStyle()
@@ -821,7 +1002,7 @@ namespace DesktopFish
         Mesh Own(Mesh mesh){meshes.Add(mesh);return mesh;}
         static Transform Child(Transform parent,string name){var t=new GameObject(name).transform;t.SetParent(parent,false);return t;}
         static void Release(UnityEngine.Object value){if(!value)return;if(Application.isPlaying)UnityEngine.Object.Destroy(value);else UnityEngine.Object.DestroyImmediate(value);}
-        public void Dispose(){if(disposed)return;disposed=true;if(root)Release(root.gameObject);foreach(var mesh in meshes)Release(mesh);meshes.Clear();Release(solid);Release(vapor);Release(electricity);}
+        public void Dispose(){if(disposed)return;disposed=true;slotDrops.Clear();resumedSlots.Clear();if(root)Release(root.gameObject);foreach(var mesh in meshes)Release(mesh);meshes.Clear();Release(solid);Release(vapor);Release(electricity);}
 
         sealed class Shape
         {

@@ -163,7 +163,6 @@ namespace DesktopFish.Editor
             CreateScene();
             PlayerSettings.companyName = "LocalCompanions";
             PlayerSettings.productName = "BigFatBlueFish";
-            PlayerSettings.bundleVersion = "0.1.0";
             // Distinct macOS identities let both builds run and be selected side by side.
             // Keep company/product names so the existing state bridge still reaches both.
             PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Standalone, UseRebuilt ?
@@ -189,7 +188,34 @@ namespace DesktopFish.Editor
             });
             if (result.summary.result != BuildResult.Succeeded)
                 throw new InvalidOperationException("Build failed: " + result.summary.result);
+            if (UseRebuilt) FishNativeStatusBuild.ApplyDisplayName(target);
             Debug.Log("Desktop Fish built successfully: " + target);
+        }
+
+        // Both the normal CoFish build and local preview builds use the saved
+        // illustrated scene. Building must never re-author either character.
+        public static void BuildCompanion(string target)
+        {
+            FishNativeStatusBuild.Ensure();
+            var scene = AssetDatabase.LoadAssetAtPath<SceneAsset>(FishCelModel.ScenePath);
+            if (!scene) throw new FileNotFoundException("Illustrated desktop scene", FishCelModel.ScenePath);
+            var avatar = AssetDatabase.LoadAssetAtPath<GameObject>(FishCelModel.PrefabPath);
+            if (!AssetDatabase.GetDependencies(FishCelModel.ScenePath).Contains(FishCelModel.PrefabPath)
+                || !avatar || avatar.GetComponentsInChildren<SkinnedMeshRenderer>().Sum(s => s.sharedMesh.triangles.Length / 3) != 4999)
+                throw new InvalidOperationException("The desktop scene must use the reviewed 4,999-triangle character.");
+            PlayerSettings.companyName = "LocalCompanions";
+            PlayerSettings.productName = "BigFatBlueFish";
+            PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Standalone, "local.desktop.rebuiltbigfish");
+            PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);
+            PlayerSettings.SetArchitecture(BuildTargetGroup.Standalone, 1);
+            target = Path.GetFullPath(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            var result = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
+                scenes = new[] { FishCelModel.ScenePath }, locationPathName = target,
+                target = BuildTarget.StandaloneOSX, options = BuildOptions.None
+            });
+            if (result.summary.result != BuildResult.Succeeded)
+                throw new InvalidOperationException("CoFish build failed: " + result.summary.result);
         }
 
         [MenuItem("Desktop Fish/Render Preview")]

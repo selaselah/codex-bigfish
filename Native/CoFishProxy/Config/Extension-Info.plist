@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleName</key><string>CoFish Transparent Proxy</string>
+    <key>CFBundlePackageType</key><string>SYSX</string>
+    <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+    <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>NSSystemExtensionUsageDescription</key><string>仅转发已验证的 Codex 包内进程所建立的 TCP 连接。</string>
+    <key>NetworkExtension</key><dict>
+        <key>NEProviderClasses</key><dict>
+            <key>com.apple.networkextension.app-proxy</key><string>TransparentProxyProvider</string>
+        </dict>
+        <key>NEMachServiceName</key><string>$(COFISH_PROXY_APP_GROUP).proxy-service</string>
+    </dict>
+</dict></plist>

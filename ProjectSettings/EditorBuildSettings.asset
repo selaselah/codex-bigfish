@@ -6,6 +6,6 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/Scenes/DesktopFish.unity
-    guid: 4c629c95ecc0849e186a6ced1bd3b1fc
+    path: Assets/DesktopFish/Cel5K/DesktopFish.unity
+    guid: 9a74cd3915d9c48beb6b3df4a3fed2b3
   m_configObjects: {}

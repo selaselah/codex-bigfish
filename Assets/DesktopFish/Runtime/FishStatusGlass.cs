@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using UnityEngine;
 
 namespace DesktopFish
@@ -20,9 +21,12 @@ namespace DesktopFish
         float lastTaskPoll=-10;
         public bool NativePointerEvents { get; private set; }
         string[] activeTaskIds=Array.Empty<string>();
-        [Serializable] sealed class TaskSnapshot { public TaskItem[] tasks; }
-        [Serializable] sealed class TaskItem { public string session_id; public double expires_at; }
+        readonly FishTaskLedger taskLedger=new FishTaskLedger(Path.Combine(FishTaskLedger.StateDirectory,"codex-completed-tasks.json"));
+        readonly byte[] acknowledgedTask=new byte[65];
         public IReadOnlyList<string> ActiveTaskIds { get { PollTasks(); return activeTaskIds; } }
+        public IReadOnlyList<FishTaskItem> ActiveTasks { get { PollTasks();return taskLedger.Active; } }
+        public IReadOnlyList<FishTaskItem> CompletedTasks { get { PollTasks();return taskLedger.Completed; } }
+        public bool HasTaskSnapshot => taskLedger.HasSnapshot;
 
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
         [DllImport("FishGlassStatus")] static extern int FishGlassStatusIsReady();
@@ -38,7 +42,41 @@ namespace DesktopFish
             [MarshalAs(UnmanagedType.LPUTF8Str)] string sessionId);
         [DllImport("FishGlassStatus")] static extern void FishGlassStatusFinishDrag();
         [DllImport("FishGlassStatus")] static extern int FishGlassStatusPollAvatarPointer(out float x,out float y,out float screenX,out float screenY);
+        [DllImport("FishGlassStatus")] static extern int FishGlassStatusPollCompletedAcknowledgement([Out] byte[] utf8,int capacity);
+        [DllImport("FishGlassStatus")] static extern void FishGlassStatusAcknowledgeCompletion([MarshalAs(UnmanagedType.LPUTF8Str)] string notificationId);
+        [DllImport("FishGlassStatus")] static extern int FishGlassStatusShowContextMenu(int status,int random,int state,float x,float y);
+        [DllImport("FishGlassStatus")] static extern int FishGlassStatusContextMenuOpen();
+        [DllImport("FishGlassStatus")] static extern int FishGlassStatusPollMenuCommand();
 #endif
+        public bool ContextMenuOpen {
+            get {
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+                if(!nativeFailed)try{return FishGlassStatusContextMenuOpen()!=0;}
+                catch(DllNotFoundException){nativeFailed=true;}
+                catch(EntryPointNotFoundException){nativeFailed=true;}
+#endif
+                return false;
+            }
+        }
+        public bool OpenContextMenu(bool status,bool random,string state,Vector2 viewport) {
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            if(!nativeFailed)try {
+                nativeAttempted=true;
+                int selected=Array.IndexOf(new[]{"idle","working","complete","waiting","error"},state);
+                return FishGlassStatusShowContextMenu(status?1:0,random?1:0,selected,viewport.x,viewport.y)!=0;
+            }catch(DllNotFoundException){nativeFailed=true;}
+            catch(EntryPointNotFoundException){nativeFailed=true;}
+#endif
+            return false;
+        }
+        public int ReadMenuCommand() {
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            if(!nativeFailed)try{return FishGlassStatusPollMenuCommand();}
+            catch(DllNotFoundException){nativeFailed=true;}
+            catch(EntryPointNotFoundException){nativeFailed=true;}
+#endif
+            return 0;
+        }
         public void Draw(string label, string tone, float scale, Font font)
         {
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
@@ -71,33 +109,67 @@ namespace DesktopFish
 
         void PollTasks(bool force=false)
         {
+            PollAcknowledgements();
             if(!force && Time.unscaledTime-lastTaskPoll<.5f)return;
             lastTaskPoll=Time.unscaledTime;
             try {
-                string path=Path.Combine(Application.persistentDataPath,"codex-tasks.json");
+                string path=Path.Combine(FishTaskLedger.StateDirectory,"codex-tasks.json");
                 var info=new FileInfo(path);
-                string candidate=info.Exists&&info.Length<=256*1024?File.ReadAllText(path):"{\"tasks\":[]}";
-                var snapshot=JsonUtility.FromJson<TaskSnapshot>(candidate);
-                if(snapshot?.tasks==null)return;
-                double now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()/1000.0;
-                var ids=new List<string>();var seen=new HashSet<string>();
-                foreach(var item in snapshot.tasks) {
-                    if(item==null || !Guid.TryParse(item.session_id,out _) || item.expires_at<=now || !seen.Add(item.session_id))continue;
-                    ids.Add(item.session_id);if(ids.Count==64)break;
+                if(info.Exists) {
+                    if(info.Length>256*1024)return;
+                    string candidate=File.ReadAllText(path);
+                    double now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()/1000.0;
+                    if(!taskLedger.Update(candidate,now))return;
                 }
-                tasksJson=candidate;activeTaskIds=ids.ToArray();
+                var ids=new List<string>();foreach(var item in taskLedger.Active)ids.Add(item.session_id);
+                activeTaskIds=ids.ToArray();tasksJson=taskLedger.Json;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+                if(!nativeFailed) {nativeAttempted=true;FishGlassStatusUpdateTasks(tasksJson);PollAcknowledgements();}
+#endif
             } catch(IOException) { } // Keep the preceding complete atomic snapshot.
             catch(ArgumentException) { } // Partial/invalid JSON must not reassign pots.
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            catch(DllNotFoundException){nativeFailed=true;}
+            catch(EntryPointNotFoundException){nativeFailed=true;}
+#endif
         }
 
-        public bool ShowTask(string sessionId)
+        void PollAcknowledgements()
+        {
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            if(!nativeFailed)try {
+                for(int i=0;i<128;i++) {
+                    int count=FishGlassStatusPollCompletedAcknowledgement(acknowledgedTask,acknowledgedTask.Length);
+                    if(count<=0)break;
+                    taskLedger.Acknowledge(Encoding.UTF8.GetString(acknowledgedTask,0,count));tasksJson=taskLedger.Json;
+                }
+            } catch(DllNotFoundException){nativeFailed=true;}
+            catch(EntryPointNotFoundException){nativeFailed=true;}
+#endif
+        }
+
+        public bool AcknowledgeCompletion(string notificationId)
+        {
+            if(!taskLedger.Acknowledge(notificationId))return false;
+            tasksJson=taskLedger.Json;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+            if(!nativeFailed)try {
+                FishGlassStatusAcknowledgeCompletion(notificationId);FishGlassStatusUpdateTasks(tasksJson);
+            } catch(DllNotFoundException){nativeFailed=true;}
+            catch(EntryPointNotFoundException){nativeFailed=true;}
+#endif
+            return true;
+        }
+
+        public bool ShowTask(string taskId)
         {
             PollTasks(true);
-            if(string.IsNullOrEmpty(sessionId) || Array.IndexOf(activeTaskIds,sessionId)<0)return false;
+            string chatId=taskLedger.ChatIdForTask(taskId);
+            if(string.IsNullOrEmpty(chatId))return false;
 #if UNITY_STANDALONE_OSX && !UNITY_EDITOR
             if(!nativeFailed)try {
                 nativeAttempted=true;
-                FishGlassStatusUpdateTasks(tasksJson);FishGlassStatusShowTask(sessionId);return true;
+                FishGlassStatusUpdateTasks(tasksJson);FishGlassStatusShowTask(chatId);return true;
             }
             catch(DllNotFoundException){nativeFailed=true;}
             catch(EntryPointNotFoundException){nativeFailed=true;}

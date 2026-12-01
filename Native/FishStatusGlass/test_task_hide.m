@@ -20,10 +20,12 @@ static NSWindow *Create(NSString *suite) {
     window.title=@"BigFatBlueFish";[window orderFront:nil];FishGlassStatusUpdate("工作中 · 3 项","working");return window;
 }
 static void CheckControls(FishTaskRow *row) {
+    HoverTaskRow(row);
     Require(!row.dismissButton.hidden && !row.hideSessionButton.hidden && row.hideSessionButton.enabled,@"Live cards expose both independent controls");
-    Require(NSMinX(row.hideSessionButton.frame)-NSMaxX(row.dismissButton.frame)==8 && NSMinY(row.hideSessionButton.frame)==NSMinY(row.dismissButton.frame),@"Hide sits to the right of close with8pt clear spacing and aligned centers");
+    Require(NSMinX(row.hideSessionSurface.frame)-NSMaxX(row.dismissSurface.frame)==8 && NSMinY(row.hideSessionSurface.frame)==NSMinY(row.dismissSurface.frame),@"Hide sits to the right of close with8pt clear spacing and aligned centers");
     for(NSButton *control in @[row.dismissButton,row.hideSessionButton]) {
-        NSRect frame=[taskPanel.contentView convertRect:control.bounds fromView:control];
+        NSView *surface=TaskActionSurface(control);
+        NSRect frame=[taskPanel.contentView convertRect:surface.bounds fromView:surface];
         Require(NSContainsRect(taskPanel.contentView.bounds,frame),@"Both complete circular controls fit the original canvas");
         Require([taskPanel.contentView hitTest:NSMakePoint(NSMidX(frame),NSMidY(frame))]==control,@"Each control wins its own hit target over card navigation");
     }

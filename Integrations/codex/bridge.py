@@ -25,7 +25,7 @@ def atomic_json(path, value, ensure_ascii=True):
         temporary.unlink(missing_ok=True)
 
 
-def update(payload, directory=STATE_DIR, now=None, source='codex-hooks'):
+def update(payload, directory=STATE_DIR, now=None, source='codex-hooks', active_ttl=ACTIVE_TTL, source_timestamp=None):
     """Persist ids and states only; never retain prompts, tool arguments or transcripts."""
     now = time.time() if now is None else now
     if not isinstance(payload, dict):
@@ -68,16 +68,18 @@ def update(payload, directory=STATE_DIR, now=None, source='codex-hooks'):
                 state = 'complete'
             elif event == 'PermissionRequest' or (
                     event == 'PreToolUse' and payload.get('tool_name') in
-                    ('request_user_input', 'AskUserQuestion')):
+                    ('request_user_input', 'request_user_input_async', 'AskUserQuestion')):
                 state = 'waiting'
             else:
                 state = 'working'
             # Keep turn identity when a session-scoped event omits turn_id.
             sessions[session] = {
                 'turn_id': turn or (previous or {}).get('turn_id', ''),
-                'state': state, 'updated_at': now,
-                'expires_at': now + (COMPLETE_TTL if state == 'complete' else ACTIVE_TTL),
+                'state': state, 'updated_at': now if source_timestamp is None else source_timestamp,
+                'expires_at': now + (COMPLETE_TTL if state == 'complete' else active_ttl),
             }
+            if payload.get('host_id'):
+                sessions[session]['host_id']=payload['host_id']
         atomic_json(registry_path, sessions)
         # A chat finishing must not cancel the busy state of another chat.
         priorities = {'waiting': 3, 'working': 2, 'complete': 1}

@@ -1,0 +1,5 @@
+module AuditIdentity [system] {
+    header "AuditIdentity.h"
+    link "bsm"
+    export *
+}

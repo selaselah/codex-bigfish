@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 from bridge import atomic_json
+from metadata import ProjectIndex, local_contexts, is_internal_thread
 
 SESSION = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
 MAX_SCAN = 2 * 1024 * 1024
@@ -31,7 +32,7 @@ def text_content(value):
                           and isinstance(p.get('text'), str)))
 
 
-def local_threads(home, now=None):
+def local_threads(home, now=None, *, excluded=None):
     """Read only the metadata columns needed by the local task list."""
     home = Path(home)
     now = time.time() if now is None else now
@@ -46,20 +47,27 @@ def local_threads(home, now=None):
                 columns = {r[1] for r in db.execute('PRAGMA table_info(threads)')}
                 if not {'id', 'title', 'rollout_path', 'updated_at', 'archived'} <= columns:
                     continue
-                optional = [n for n in ('name', 'agent_role') if n in columns]
+                optional = [n for n in ('name', 'agent_role', 'source', 'cwd', 'project_id') if n in columns]
+                projects = ProjectIndex(db, home)
                 sql = ('SELECT id,title,rollout_path,' +
                        ','.join(optional + ['updated_at']) +
                        ' FROM threads WHERE archived=0 AND updated_at>=? '
                        'ORDER BY updated_at DESC LIMIT 256')
                 for row in db.execute(sql, (now - 172800,)):
                     item = dict(zip(['id', 'title', 'rollout_path'] + optional + ['updated_at'], row))
-                    if not isinstance(item['id'], str) or not SESSION.fullmatch(item['id']) or item.get('agent_role'):
+                    if not isinstance(item['id'], str) or not SESSION.fullmatch(item['id']):
+                        continue
+                    if is_internal_thread(item):
+                        if excluded is not None:
+                            excluded.add(item['id'])
                         continue
                     rollout = Path(item['rollout_path']).resolve()
                     if not rollout.is_relative_to((home / 'sessions').resolve()) or not rollout.is_file():
                         continue
                     result[item['id']] = dict(title=clean(item.get('name') or item['title'], 160),
-                                              path=rollout, named=bool(clean(item.get('name'),160)))
+                                              path=rollout, named=bool(clean(item.get('name'),160)),
+                                              host_id='local',host_name='本机',source_chat_id=item['id'],
+                                              **projects.fields(item))
             break
         except (OSError, sqlite3.Error, TypeError, ValueError):
             continue
@@ -185,14 +193,77 @@ class TaskCatalog:
     def __init__(self, home, directory):
         self.home, self.directory = Path(home), Path(directory)
         self.metadata, self.tails = {}, {}
+        self.internal_sessions = set()
         self.next_refresh = 0
         self.last = None
+        self.chat_metadata, self.last_chats = [], None
+        from sessions import ChatPreviewCache
+        self.chat_previews=ChatPreviewCache()
 
     def refresh(self, now):
         if now >= self.next_refresh:
-            self.metadata = local_threads(self.home, now)
+            self.metadata = local_threads(self.home, now, excluded=self.internal_sessions)
+            from sessions import chat_directory
+            self.chat_metadata = chat_directory(self.home,self.chat_previews)
             self.next_refresh = now + 5
         return [v['path'] for v in self.metadata.values()]
+
+    def read_completions(self, sessions):
+        """Acknowledge only exact turns positively marked read by local Codex.
+
+        Retained notices outlive lifecycle TTLs, so also check their archive.
+        Missing/unsupported/locked storage and missing unread-map entries are
+        never evidence of reading. No Codex state is modified.
+        """
+        candidates = set()
+        acknowledged = set()
+
+        def add(chat, turn):
+            if (isinstance(chat, str) and SESSION.fullmatch(chat)
+                    and isinstance(turn, str) and 0 < len(turn) <= 256):
+                candidates.add((chat, turn))
+
+        for chat, state in sessions.items():
+            if isinstance(state, dict) and state.get('state') == 'complete' and state.get('host_id','local')=='local':
+                add(chat, state.get('turn_id'))
+        try:
+            path = self.directory / 'codex-completed-tasks.json'
+            if path.stat().st_size <= 16 * 1024 * 1024:
+                archive = json.loads(path.read_text())
+                acknowledged = {key for key in archive.get('acknowledged', []) if isinstance(key, str)}
+                for item in archive.get('completed', []):
+                    if isinstance(item, dict) and item.get('retained') is True and item.get('state') == 'complete' and (item.get('host_id')or'local')=='local':
+                        add(item.get('chat_id'), item.get('turn_id'))
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        candidates = {(chat, turn) for chat, turn in candidates if chat + '\n' + turn not in acknowledged}
+        if not candidates:
+            return []
+        # Never fall back to an older database's potentially stale receipts.
+        databases = sorted((p for p in self.home.glob('state_*.sqlite') if p.stem[6:].isdigit()),
+                           key=lambda p: int(p.stem[6:]), reverse=True)
+        if not databases:
+            return []
+        read = set()
+        try:
+            with closing(sqlite3.connect(databases[0].as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
+                db.execute('PRAGMA query_only=ON')
+                columns = {r[1] for r in db.execute('PRAGMA table_info(thread_read_receipts)')}
+                if not {'thread_id', 'first_unread_turn', 'last_published_turn'} <= columns:
+                    return []
+                chats = sorted({chat for chat, turn in candidates})
+                for start in range(0, len(chats), 128):
+                    batch = chats[start:start + 128]
+                    sql = ('SELECT thread_id,last_published_turn FROM thread_read_receipts '
+                           'WHERE first_unread_turn IS NULL AND thread_id IN (' + ','.join('?' for _ in batch) + ')')
+                    for chat, turn in db.execute(sql, batch):
+                        if (chat, turn) in candidates:
+                            read.add((chat, turn))
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            return []
+        # Drain large retained archives over successive polls, within the
+        # existing native snapshot budget. Unity persists exact-turn tombstones.
+        return [dict(session_id=chat, turn_id=turn) for chat, turn in sorted(read)[:64]]
 
     def publish(self, now=None):
         now = time.time() if now is None else now
@@ -204,14 +275,26 @@ class TaskCatalog:
         tasks = []
         if not isinstance(sessions, dict):
             sessions = {}
+        try:
+            path=self.directory/'codex-remote-tasks.json'
+            remote=json.loads(path.read_text())if path.stat().st_size<=16*1024*1024 else {}
+            if not isinstance(remote,dict):remote={}
+        except (OSError,ValueError):remote={}
+        foreign=remote.get('metadata',{})
+        if not isinstance(foreign,dict):foreign={}
         for session, state in sessions.items():
             if not SESSION.fullmatch(session) or not isinstance(state, dict):
+                continue
+            # Old lifecycle records must not re-enter via the missing-metadata
+            # fallback after their worker rollout has been excluded above.
+            if state.get('host_id', 'local') == 'local' and session in self.internal_sessions:
                 continue
             if not isinstance(state.get('expires_at'), (int, float)) or state['expires_at'] <= now:
                 continue
             if state.get('state') not in ('working', 'waiting', 'complete'):
                 continue
-            info = self.metadata.get(session, {})
+            info = foreign.get(session) if state.get('host_id','local')!='local' else self.metadata.get(session,{})
+            if not isinstance(info,dict):continue
             if info.get('path'):
                 tail = self.tails.get(session)
                 if not tail or tail.path != info['path']:
@@ -225,21 +308,52 @@ class TaskCatalog:
                 summary = '等你回复'
             elif state['state'] == 'complete':
                 summary = tail.message if tail and tail.message else '本回合结束'
+            if info.get('remote'):
+                summary=info.get('message')if state['state']=='complete'else info.get('summary')
+                if not summary:summary=default
+            if state['state']=='waiting':summary='等你回复'
             turn = state.get('turn_id')
             tasks.append(dict(session_id=session,
                               turn_id=turn[:256] if isinstance(turn, str) else '',
                               title=info.get('title') or '未命名任务',
-                              summary=clean(summary, 120), message=tail.message if tail else '',
-                              activity=tail.kind if tail else 'status',
+                              summary=clean(summary, 120), message=clean(info.get('message'))if info.get('remote')else tail.message if tail else '',
+                              activity=clean(info.get('activity'),32)if info.get('remote')else tail.kind if tail else 'status',
                               updated_at=state.get('updated_at', 0),
                               message_at=tail.message_at if tail else '',
                               activity_at=tail.at if tail else '',
-                              state=state['state'], expires_at=state['expires_at']))
+                              state=state['state'], expires_at=state['expires_at'],
+                              host_id=info.get('host_id','local'),host_name=info.get('host_name','本机'),
+                              source_chat_id=info.get('source_chat_id',session),
+                              project_id=info.get('project_id','unassigned'),project_name=info.get('project_name','未分组项目')))
         tasks.sort(key=lambda t: (t['state'] == 'waiting', t['updated_at']), reverse=True)
         tasks = tasks[:64]
         self.tails = {k: v for k, v in self.tails.items() if any(t['session_id'] == k for t in tasks)}
-        if tasks != self.last:
+        hosts=remote.get('hosts',[]);reads=remote.get('read_completions',[])
+        retained=[]
+        try:
+            archive=self.directory/'codex-completed-tasks.json'
+            if archive.stat().st_size<=16*1024*1024:
+                retained=[item['chat_id']for item in json.loads(archive.read_text()).get('completed',[])
+                          if isinstance(item,dict)and isinstance(item.get('chat_id'),str)and SESSION.fullmatch(item['chat_id'])and (item.get('host_id')or'local')=='local'][:128]
+        except (OSError,ValueError,TypeError,AttributeError):pass
+        snapshot = dict(version=3, tasks=tasks, hosts=[dict(host_id='local',host_name='本机',status='connected')]+(hosts[:8]if isinstance(hosts,list)else[]),
+                        contexts=local_contexts(self.home,retained),
+                        read_completions=(self.read_completions(sessions)+(reads[:64]if isinstance(reads,list)else[]))[:128])
+        chats = dict(version=1, chats=self.chat_metadata +
+                     (remote.get('chats', []) if isinstance(remote.get('chats'), list) else []),
+                     hosts=snapshot['hosts'])
+        if chats != self.last_chats:
             self.directory.mkdir(parents=True, exist_ok=True)
-            atomic_json(self.directory / 'codex-tasks.json', dict(version=1, tasks=tasks), ensure_ascii=False)
-            self.last = tasks
+            atomic_json(self.directory / 'codex-chat-catalog.json', chats, ensure_ascii=False)
+            self.last_chats = chats
+        # Keep the full task list under the existing reader budget as metadata
+        # grows. Shorten exported previews, never drop source identities/tasks.
+        while len(json.dumps(snapshot,ensure_ascii=False).encode())>256*1024:
+            longest=max(tasks,key=lambda task:len(task['message']),default=None)
+            if not longest or not longest['message']:break
+            longest['message']=longest['message'][:-64]
+        if snapshot != self.last:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            atomic_json(self.directory / 'codex-tasks.json', snapshot, ensure_ascii=False)
+            self.last = snapshot
         return tasks

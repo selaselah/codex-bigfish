@@ -10,7 +10,7 @@ static void CheckStack(NSUInteger top,NSUInteger count) {
     Require(!tasksExpanded && taskCardsShown && !taskStack.hidden && taskScroll.hidden,@"Cooker selection retains the visible folded stack");
     Require([taskStack.front.sessionID isEqualToString:ID(top)] && [selectedTaskID isEqualToString:ID(top)],@"Requested task is the front card");
     Require(taskData.count==count && taskStack.count==count && taskRows.count==count,@"All tasks remain in the stack and complete list");
-    Require(taskPanel.frame.size.height==TaskCardHeight+16+(MIN(count,3)-1)*6,@"Settled stack retains its original height and rear-card geometry");
+    Require(taskPanel.frame.size.height==TaskCardHeight+24+(MIN(count,3)-1)*6,@"Settled stack retains rear-card geometry and fixed8pt transparent shadow room");
     NSUInteger visible=0;for(FishTaskRow *row in taskStack.backs) {
         if(!row.hidden)visible++;
         Require(row.titleLabel.hidden && row.messageLabel.hidden,@"Rear glass layers never leak duplicate text through the front");
@@ -51,7 +51,7 @@ int main(void) { @autoreleasepool {
     if(!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         Require(taskStack.insertionActive && taskStack.incoming && [taskStack.incoming.sessionID isEqualToString:ID(2)],@"Selecting another cooker starts an incoming front card");
         Require([taskStack.front.sessionID isEqualToString:ID(0)] && taskStack.oldFrontVisible,@"Original front remains visible while moving behind the new card");
-        Require(taskPanel.frame.size.height==84 && !taskStack.hidden,@"Placing uses existing stack padding without resizing its native glass window");
+        Require(taskPanel.frame.size.height==92 && !taskStack.hidden,@"Placing uses the final shadow-padded canvas without resizing its native glass window");
         CGFloat startY=taskStack.incoming.frame.origin.y;Capture(@"incoming-start");PumpFor(.10);
         Require(taskStack.insertionActive && taskStack.incoming.frame.origin.y>8 && taskStack.incoming.frame.origin.y<startY,@"Real timer moves the incoming card down toward the front");
         Require(taskStack.front.frame.size.width<330 && taskStack.front.frame.size.width>314,@"Old front visibly recedes into the rear layer");

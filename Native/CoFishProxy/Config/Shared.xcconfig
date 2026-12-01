@@ -1,0 +1,14 @@
+MACOSX_DEPLOYMENT_TARGET = 13.0
+SWIFT_VERSION = 5.0
+CLANG_ENABLE_MODULES = YES
+SWIFT_STRICT_CONCURRENCY = targeted
+ENABLE_HARDENED_RUNTIME = YES
+CODE_SIGN_STYLE = Automatic
+CURRENT_PROJECT_VERSION = 6
+MARKETING_VERSION = 0.1.0
+// Set these in Local.xcconfig, which is ignored by Git. Do not reuse a team
+// merely because its signing identity happens to exist in a local keychain.
+DEVELOPMENT_TEAM =
+COFISH_PROXY_BUNDLE_ID = local.cofish.ProxyCompanion
+COFISH_PROXY_APP_GROUP = $(TeamIdentifierPrefix)$(COFISH_PROXY_BUNDLE_ID)
+#include? "Local.xcconfig"

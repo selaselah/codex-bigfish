@@ -27,8 +27,10 @@ static void Capture(NSString *name) {
     Require([[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES],@"Save native control layout for visual review");
 }
 static void CheckClose(FishTaskRow *row) {
+    HoverTaskRow(row);
     Require(row.dismissButton.enabled && !row.dismissButton.hidden,@"A live card exposes its close control");
-    NSRect close=[taskPanel.contentView convertRect:row.dismissButton.bounds fromView:row.dismissButton];
+    NSView *surface=TaskActionSurface(row.dismissButton);
+    NSRect close=[taskPanel.contentView convertRect:surface.bounds fromView:surface];
     Require(NSContainsRect(taskPanel.contentView.bounds,close),@"The entire circular close control fits the existing window");
     NSPoint hit=NSMakePoint(NSMidX(close),NSMidY(close));
     Require([taskPanel.contentView hitTest:hit]==row.dismissButton,@"Close wins hit testing over the glass and card navigation button");

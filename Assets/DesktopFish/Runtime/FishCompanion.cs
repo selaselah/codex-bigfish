@@ -38,6 +38,7 @@ namespace DesktopFish
         double noticeUntil;
         long lastCommandId;
         int activeCount;
+        int lastRecordedCompletions=-1;
         string stateSource = "", notice = "";
         bool showStatus = true;
         bool nativeWindowPlaced;
@@ -56,6 +57,7 @@ namespace DesktopFish
         {
             public string state, source;
             public int active_count;
+            public int pending_completion_count;
             public long command_id;
             public double observed_at;
         }
@@ -76,7 +78,8 @@ namespace DesktopFish
                     bindings.Add(new ShapeBinding{renderer=renderer,index=i});
                 }
             nextBlink = Time.time + 2.5f;
-            statePath = Path.Combine(Application.persistentDataPath, "state.json");
+            statePath = Path.Combine(FishTaskLedger.StateDirectory, "state.json");
+            statusGlass = new FishStatusGlass();
             Debug.Log("Desktop Fish state file: " + statePath);
             window = UniWindowController.current;
             window.isTopmost = true;
@@ -112,6 +115,10 @@ namespace DesktopFish
         void Update()
         {
             float t = Time.time;
+            if(statusGlass!=null)for(int i=0;i<32;i++) {
+                int command=statusGlass.ReadMenuCommand();if(command==0)break;
+                HandleMenuCommand(command,t);
+            }
             if (t - lastStatePoll > 0.5f)
             {
                 lastStatePoll = t;
@@ -142,11 +149,12 @@ namespace DesktopFish
                 if(phase==0)break;
                 HandleCookerPointer(phase,view.ViewportPointToRay(viewport),desktop);
             }
-            window.isClickThrough = !hover && !dragging && !menu;
+            bool nativeMenuOpen=statusGlass?.ContextMenuOpen==true;
+            window.isClickThrough = !hover && !dragging && !menu && !nativeMenuOpen;
             float x = Mathf.Clamp((pointer.x / Mathf.Max(Screen.width, 1) - 0.5f) * 2, -1, 1);
             float y = Mathf.Clamp((pointer.y / Mathf.Max(Screen.height, 1) - 0.5f) * 2, -1, 1);
 
-            if (left && !wasLeft && hover && !menu && !cookerEventDrag && !(overCooker && statusGlass!=null && statusGlass.NativePointerEvents))
+            if (left && !wasLeft && hover && !menu && !nativeMenuOpen && !cookerEventDrag && !(overCooker && statusGlass!=null && statusGlass.NativePointerEvents))
             {
                 dragging = true;
                 moved = false;
@@ -164,14 +172,21 @@ namespace DesktopFish
             if (dragging && !left && wasLeft && !cookerEventDrag) FinishPointerDrag(t,overCooker,cookerTaskId);
             if (state != previousMotionState)
             {
-                if (state == "complete") {workStation.CompleteCookers(workStation.CookerCount,t);motion.Play(FishMotion.Gesture.Cheer, t);}
+                if (state == "complete") {
+                    if(!(stateSource.StartsWith("codex",StringComparison.OrdinalIgnoreCase)&&statusGlass?.HasTaskSnapshot==true))workStation.CompleteCookers(workStation.CookerCount,t);
+                    motion.Play(FishMotion.Gesture.Cheer, t);
+                }
                 previousMotionState = state;
             }
             motion.Tick(t, Time.deltaTime, x, y, state, dragging);
-            workStation.Tick(t, motion.WorkWeight, state == "working" ? activeCount : 0,
-                state == "working" && activeCount > 0 && !dragging);
             if(statusGlass==null)statusGlass=new FishStatusGlass();
-            workStation.BindTaskIds(statusGlass.ActiveTaskIds);
+            var activeTasks=statusGlass.ActiveTasks;
+            workStation.SyncCompletedTasks(statusGlass.CompletedTasks,t);
+            bool taskIntegration=stateSource.StartsWith("codex",StringComparison.OrdinalIgnoreCase)&&statusGlass.HasTaskSnapshot;
+            int jobs=taskIntegration?activeTasks.Count:(state=="working"?activeCount:0);
+            workStation.Tick(t,motion.WorkWeight,jobs,jobs>0&&!dragging);
+            if(taskIntegration)workStation.BindTasks(activeTasks);else workStation.BindTaskIds(statusGlass.ActiveTaskIds);
+            if(lastRecordedCompletions!=statusGlass.CompletedTasks.Count){lastRecordedCompletions=statusGlass.CompletedTasks.Count;RecordStatus();}
             FishWorkStation.FrameWorkingCamera(view,restingViewSize,restingViewPosition,motion.WorkWeight);
             float blinkTime = t - blinkStart;
             float visibleJoy=Expression("Fcl_ALL_Joy", motion.Joy);
@@ -203,7 +218,7 @@ namespace DesktopFish
                         if(statusGlass==null)statusGlass=new FishStatusGlass();
                         if(statusGlass.ShowTask(pressedCookerTaskId)) {
                             showStatus=true;
-                            Debug.Log("Desktop Fish cooker task selected: "+pressedCookerTaskId);
+                            Debug.Log("Desktop Fish prop task card selected: "+pressedCookerTaskId);
                         }
                     }
                 } else motion.Click(time);
@@ -303,7 +318,7 @@ namespace DesktopFish
                     (message.command_id == 0 || message.command_id != lastCommandId))
                 {
                     lastCommandId = message.command_id;
-                    if(action==FishMotion.Gesture.Cheer&&(state=="complete"||(noticeUntil>now&&!string.IsNullOrEmpty(notice))))
+                    if(!(stateSource.StartsWith("codex",StringComparison.OrdinalIgnoreCase)&&statusGlass?.HasTaskSnapshot==true)&&action==FishMotion.Gesture.Cheer&&(state=="complete"||(noticeUntil>now&&!string.IsNullOrEmpty(notice))))
                         workStation.CompleteCookers(state=="complete"&&activeCount==0?workStation.CookerCount:Mathf.Max(1,previousActiveCount-activeCount),Time.time,statusGlass?.ActiveTaskIds);
                     motion.Play(action, Time.time);
                     previousMotionState = state;
@@ -322,9 +337,10 @@ namespace DesktopFish
         {
             try
             {
-                File.WriteAllText(Path.Combine(Application.persistentDataPath, "runtime-status.json"),
+                File.WriteAllText(Path.Combine(FishTaskLedger.StateDirectory, "runtime-status.json"),
                     JsonUtility.ToJson(new RuntimeStatus {
                         state = state, source = stateSource, active_count = activeCount,
+                        pending_completion_count=statusGlass?.CompletedTasks.Count??0,
                         command_id = lastCommandId,
                         observed_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0
                     }));
@@ -357,6 +373,20 @@ namespace DesktopFish
             if (window) window.isHitTestEnabled = false;
         }
 
+        void HandleMenuCommand(int command,float time)
+        {
+            if(command>=1&&command<=5) {
+                state=new[]{"idle","working","complete","waiting","error"}[command-1];stateExpiresAt=0;
+                Debug.Log("Desktop Fish native menu state: "+state);
+            } else if(command>=101&&command<=105) {
+                motion.Play((FishMotion.Gesture)(command-100),time);
+                Debug.Log("Desktop Fish native menu gesture: "+(FishMotion.Gesture)(command-100));
+            } else if(command==200)motion.randomActions=!motion.randomActions;
+            else if(command==201) { showStatus=true;statusGlass.ShowTasks(); }
+            else if(command==202) { showStatus=!showStatus;PlayerPrefs.SetInt("showStatus",showStatus?1:0); }
+            else if(command==203)Application.Quit();
+        }
+
         void OnGUI()
         {
             // Handle the queued window event directly. Polling native button state
@@ -367,6 +397,11 @@ namespace DesktopFish
             Vector2 menuPointer = mouseEvent.mousePosition / scale;
             if (mouseEvent.type == EventType.MouseDown && mouseEvent.button == 1)
             {
+                if(statusGlass==null)statusGlass=new FishStatusGlass();
+                Vector2 contextPoint=new Vector2(mouseEvent.mousePosition.x/Mathf.Max(1,Screen.width),1-mouseEvent.mousePosition.y/Mathf.Max(1,Screen.height));
+                if(statusGlass.OpenContextMenu(showStatus,motion.randomActions,state,contextPoint)) {
+                    CloseMenu();window.isClickThrough=false;mouseEvent.Use();DrawStatus(scale);return;
+                }
                 menu = !menu;
                 menuActions = false;
                 menuPoint = new Vector2(Mathf.Clamp(menuPointer.x, 8, Screen.width / scale - 190),

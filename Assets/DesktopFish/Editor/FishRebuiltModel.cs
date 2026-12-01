@@ -2295,8 +2295,9 @@ namespace DesktopFish.Editor
 
         [MenuItem("Desktop Fish/Rebuilt Model/Build macOS App")]
         public static void Build() {
-            FishBuild.UseRebuilt = true;
-            FishBuild.BuildMac();
+            string app = Path.GetFullPath("Builds/RebuiltBigFish.app");
+            FishBuild.BuildCompanion(app);
+            FishNativeStatusBuild.ApplyDisplayName(app);
         }
 
         [MenuItem("Desktop Fish/Rebuilt Model/Review Geometry")]

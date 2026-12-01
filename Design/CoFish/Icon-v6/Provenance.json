@@ -1,0 +1,15 @@
+{
+  "source": "Design/CoFish/Icon-v5/CoFish_副本.icon",
+  "files": {
+    "Assets/10-Ahoge.svg": "777e5d30d5f1eb29b81030b9b064e1bad2611b30cffa6a8391c2a7b59145e1e6",
+    "Assets/30-Headband.svg": "5fe5688ad010eef067027c59c2ca05b92db9392488f57e2aa5de66bc40108bdb",
+    "Assets/40-Face.svg": "cde29cac1b17a87a9a0513010345cf7b42b840dd0f8f8ff57463dc7820b4a069",
+    "Assets/50-Hair.svg": "fbf343669332d1f51795ce55dcab39f71c28338643fb7f498ca1958a32010cde",
+    "icon.json": "4cb8b4e1d1c648aaa34979b2da9619062ca74ca0d70696697f3063e39da83d75"
+  },
+  "changes_from_v5": [
+    "Automatic-gradient cyan background",
+    "Independent hair group with refractivity and individual lighting",
+    "Remaining headband/face/ahoge group and four SVG payloads unchanged"
+  ]
+}
