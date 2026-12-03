@@ -1,0 +1,70 @@
+{
+  "version": 2,
+  "restDegrees": -9,
+  "rest": {
+    "file": "face_turn_rest.png",
+    "ox": 138,
+    "oy": 168,
+    "w": 346,
+    "h": 314
+  },
+  "grid": {
+    "x": 80,
+    "y": 120,
+    "step": 6,
+    "cols": 87,
+    "rows": 97
+  },
+  "blink": [
+    {
+      "file": "face_blink_1.png",
+      "ox": 196,
+      "oy": 355,
+      "w": 207,
+      "h": 87
+    },
+    {
+      "file": "face_blink_2.png",
+      "ox": 196,
+      "oy": 355,
+      "w": 207,
+      "h": 87
+    },
+    {
+      "file": "face_blink_3.png",
+      "ox": 196,
+      "oy": 355,
+      "w": 207,
+      "h": 87
+    }
+  ],
+  "left": {
+    "degrees": -18,
+    "face": {
+      "file": "face_turn_left.png",
+      "ox": 138,
+      "oy": 168,
+      "w": 346,
+      "h": 314
+    },
+    "offsets": "face_turn_left.grid"
+  },
+  "right": {
+    "degrees": 18,
+    "face": {
+      "file": "face_turn_right.png",
+      "ox": 138,
+      "oy": 168,
+      "w": 346,
+      "h": 314
+    },
+    "offsets": "face_turn_right.grid"
+  },
+  "gaze": {
+    "file": "face_gaze.png",
+    "ox": 198,
+    "oy": 360,
+    "w": 197,
+    "h": 77
+  }
+}

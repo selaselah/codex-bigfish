@@ -11,7 +11,7 @@ static void Expect(BOOL ok, NSString *msg) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cofish-2d-test-%@", [NSUUID UUID].UUIDString]];
         [NSFileManager.defaultManager createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -28,8 +28,11 @@ int main(void) {
         Expect([ledger updateWithJSON:snap1 now:now], @"Initial active snapshot accepted");
         Expect(ledger.activeTasks.count == 2 && ledger.completedTasks.count == 0, @"2 active tasks tracked");
 
-        NSString *resDir = @"/Users/chendx/mydev/codex-bigfish/Native/FishStatusGlass/Resources/Puppet2D";
+        NSString *resDir = argc > 1 ? @(argv[1]) : [NSFileManager.defaultManager.currentDirectoryPath
+            stringByAppendingPathComponent:@"Native/FishStatusGlass/Resources/Puppet2D"];
         FishPuppetView *view = [[FishPuppetView alloc] initWithFrame:NSMakeRect(0, 0, 312, 416) resourceDirectory:resDir];
+        FishH3ClipSequence *turn = [view clipNamed:@"turn_to_work"];
+        Expect(turn.turnMotion != nil, @"Work turn loaded the motion field for the installed footage");
         view.stateName = @"working";
         [view syncActiveTasks:ledger.activeTasks completedTasks:ledger.completedTasks atTime:1.0];
         [view stepSimulationAtTime:1.0 dt:0.033];

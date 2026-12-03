@@ -8,6 +8,7 @@
 // - Live 0..5 charging battery meter, electric arcs, sagging power cords, boiling 3-3-2-1
 //   Codex task rice cookers, and FishRiceBurst lid-toss completion rice bowls!
 
+#import <CommonCrypto/CommonDigest.h>
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <AVFoundation/AVFoundation.h>
@@ -17,6 +18,7 @@
 #include <compression.h>
 #import "FishSkinnedMesh2D.h"
 #import "FishPseudo3DRig.h"
+#import "FishFaceStudy.h"
 #import "FishWorkStation2D.h"
 
 typedef NS_ENUM(NSInteger, FishPuppetGesture) {
@@ -27,6 +29,10 @@ typedef NS_ENUM(NSInteger, FishPuppetGesture) {
     FishPuppetGestureStep = 4,
     FishPuppetGestureCheer = 5
 };
+
+// The action footage starts on the painted three-quarter resting pose.
+static const CGFloat FishWorkHomeEnd = 0.17;
+static const CGFloat FishWorkHandoffEnd = 0.22;
 
 @interface FishPotActor : NSObject
 @property(nonatomic) NSInteger slot;
@@ -65,6 +71,7 @@ typedef NS_ENUM(NSInteger, FishPuppetGesture) {
 @property(nonatomic, copy) NSString *name;
 @property(nonatomic) double fps;
 @property(nonatomic, strong) NSArray<FishH3CompressedFrame *> *frames;
+@property(nonatomic, strong) NSData *turnMotion;
 @end
 @implementation FishH3ClipSequence
 @end
@@ -102,6 +109,52 @@ static const int kH3StageH = 832; // 416pt @ 2x
 static const double kH3StageScale = 0.88;
 static const double kH3StageOffX = 0.0;
 static const double kH3StageOffY = 12.8;
+
+typedef struct {
+    char magic[4];
+    uint8_t videoHash[CC_SHA256_DIGEST_LENGTH];
+    uint16_t width, height, step, frames;
+} FishH3MotionHeader;
+
+static NSData *FishH3LoadTurnMotion(NSString *videoPath, NSUInteger frames) {
+    NSString *path = [videoPath.stringByDeletingPathExtension stringByAppendingPathExtension:@"motion"];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length < sizeof(FishH3MotionHeader)) return nil;
+    const FishH3MotionHeader *header = data.bytes;
+    if (memcmp(header->magic, "CFM1", 4) || header->width != kH3StageW || header->height != kH3StageH ||
+        header->step != 16 || header->frames != frames || frames < 2) return nil;
+    size_t vertices = (1 + header->width / header->step) * (1 + header->height / header->step);
+    if (data.length != sizeof(*header) + (frames - 1) * 2 * vertices * 2 * sizeof(int16_t)) return nil;
+    NSData *source = [NSData dataWithContentsOfFile:videoPath];
+    if (!source || source.length > UINT32_MAX) return nil;
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(source.bytes, (CC_LONG)source.length, digest);
+    return memcmp(digest, header->videoHash, sizeof(digest)) == 0 ? data : nil;
+}
+
+static void FishH3DrawTurnCel(FishCanvas2D *canvas, FishH3CompressedFrame *frame, uint8_t *pixels,
+                              NSData *motion, int interval, BOOL fromNext, float fraction, float lift) {
+    const FishH3MotionHeader *header = motion.bytes;
+    FishTurnGrid grid = {0, 0, header->step, 1 + header->width / header->step, 1 + header->height / header->step};
+    const int16_t *flow = (const int16_t *)(header + 1) + (interval * 2 + fromNext) * grid.cols * grid.rows * 2;
+    FishTex2D texture = {frame.w, frame.h, pixels};
+    int cols = (frame.w + grid.step - 1) / grid.step, rows = (frame.h + grid.step - 1) / grid.step;
+    FishV15ProjVert2D strip[2 * (cols + 1)];
+    FishV15ProjVert2D *row = strip + cols + 1;
+    for (int r = 0; r <= rows; r++) {
+        int y = MIN(r * grid.step, (int)frame.h);
+        for (int c = 0; c <= cols; c++) {
+            int x = MIN(c * grid.step, (int)frame.w);
+            float sx = frame.ox + x, sy = frame.oy + y;
+            FishTurnOffset off = FishSampleTurnGrid(flow, grid, sx, sy);
+            row[c] = (FishV15ProjVert2D){(sx + fraction * off.x) / canvas->scale,
+                (canvas->height - sy - fraction * off.y) / canvas->scale + lift,
+                (x - .5f) / MAX(1, frame.w - 1), (y - .5f) / MAX(1, frame.h - 1), 1};
+        }
+        if (r) FishV15DrawMeshGrid2D(canvas, &texture, strip, cols, 1);
+        memcpy(strip, row, (cols + 1) * sizeof(*row));
+    }
+}
 
 static inline float FishH3SrgbToLinear(float c) {
     return (c <= 0.04045f) ? (c / 12.92f) : powf((c + 0.055f) / 1.055f, 2.4f);
@@ -379,6 +432,7 @@ typedef struct {
     // 8-Plane Same-Painting Live2D Pseudo-3D Mesh Rig (`Resources/Puppet2D/p25d/`)
     FishP25DRigAssets _p25dAssets;
     FishP25DSimState _p25dSim;
+    FishFaceStudy _faceStudy;
     BOOL _hasPrevWinOrigin;
     NSPoint _prevWinOrigin;
     CGPoint _dragVelocity;
@@ -434,6 +488,7 @@ typedef struct {
     FishTexFree(_idleIrisL.tex);
     FishTexFree(_idleIrisR.tex);
     FishP25DFreeAssets(&_p25dAssets);
+    FishStudyFree(&_faceStudy);
     if (_canvas.rgba) free(_canvas.rgba);
     if (_blendCanvasBuf) free(_blendCanvasBuf);
     if (_turnBlendBuf) free(_turnBlendBuf);
@@ -538,6 +593,7 @@ typedef struct {
             seq.name = clipName;
             seq.fps = fps;
             seq.frames = frames;
+            if (softRight) seq.turnMotion = FishH3LoadTurnMotion([mp4Dir stringByAppendingPathComponent:@"turn_to_work.mp4"], frames.count);
         }
     }
 
@@ -583,6 +639,7 @@ typedef struct {
 
     [self loadIdleGazeRig];
     FishP25DLoadAssets(&_p25dAssets, _resourceDir);
+    FishStudyLoad(&_faceStudy, _resourceDir, _canvas.width, _canvas.height);
 
     // Warm working & primary gesture clips in background so desktop transitions are 0ms hitch-free
     NSString *resCopy = [_resourceDir copy];
@@ -591,7 +648,10 @@ typedef struct {
         (void)resCopy;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
-        for (NSString *pre in @[@"look_left", @"look_right", @"idle_breathe", @"turn_to_work", @"working_loop", @"cheer", @"wave"]) {
+        if (!strongSelf->_p25dAssets.hasMultiView) {
+            for (NSString *pre in @[@"look_left", @"look_right", @"idle_breathe"]) [strongSelf clipNamed:pre];
+        }
+        for (NSString *pre in @[@"turn_to_work", @"working_loop", @"cheer", @"wave"]) {
             [strongSelf clipNamed:pre];
         }
     });
@@ -928,8 +988,13 @@ typedef struct {
     }
 
     CGFloat follow = 1.0 - exp(-9.0 * dt);
-    _lookX += (FishClampSym(_normalizedPointer.x, 1.0) - _lookX) * follow;
-    _lookY += (FishClampSym(_normalizedPointer.y, 1.0) - _lookY) * follow;
+    float gazeX = FishClampSym(_normalizedPointer.x,1), gazeY = FishClampSym(_normalizedPointer.y,1);
+    if (_faceStudy.ready) {
+        gazeX = FishStudyPointerAxis(gazeX,-.055f);
+        gazeY = FishStudyPointerAxis(gazeY,.065f);
+    }
+    _lookX += (gazeX - _lookX) * follow;
+    _lookY += (gazeY - _lookY) * follow;
 
     BOOL wantWorking = ([_stateName isEqualToString:@"working"] ||
                         (_hasCodexSnapshot && _pots.count > 0 &&
@@ -974,8 +1039,8 @@ typedef struct {
     float targetClipW = 0.0f;
     float homingW = 0.0f;
     if (_workTurnProgress > 0.001) {
-        homingW     = (float)FishSmooth01(_workTurnProgress / 0.12);
-        targetClipW = (float)FishSmooth01((_workTurnProgress - 0.04) / 0.14);
+        homingW     = (float)FishSmooth01(_workTurnProgress / FishWorkHomeEnd);
+        targetClipW = (float)FishSmooth01((_workTurnProgress - FishWorkHomeEnd) / (FishWorkHandoffEnd - FishWorkHomeEnd));
     } else if (_activeGesture != FishPuppetGestureNone && _gestureDuration > 0.2) {
         double gAge = now - _gestureStart;
         double gRem = _gestureDuration - gAge;
@@ -991,7 +1056,8 @@ typedef struct {
     _p25dSim.clipPosePitchBias = 0.0f;
     _p25dSim.clipPoseRollBias  = 0.0f;
 
-    FishP25DStepPhysics(&_p25dSim, now, dt, CGPointMake(_lookX, _lookY), _isDragging, _dragVelocity,
+    CGPoint bodyLook = _faceStudy.ready ? CGPointMake(_lookX * .36, _lookY * .40) : CGPointMake(_lookX, _lookY);
+    FishP25DStepPhysics(&_p25dSim, now, dt, bodyLook, _isDragging, _dragVelocity,
                         homingW);
 
     // Critically-damped 60Hz spring for ±30° MiniMax H3 video-scrubbed mouse turnaround (`look_left` / `look_right`)
@@ -1176,6 +1242,15 @@ typedef struct {
     int i1 = looping ? ((i0 + 1) % count) : MIN(count - 1, i0 + 1);
     float frac = (float)(fIdxF - floor(fIdxF));
 
+    int interval = i0;
+    BOOL registered = seq.turnMotion != nil && i0 != i1;
+    BOOL fromNext = frac >= .5f;
+    if (registered) {
+        if (fromNext) { i0 = i1; frac = 1 - frac; }
+    } else if (frac >= .96f) {
+        i0 = i1;
+        frac = 0;
+    }
     FishH3CompressedFrame *f0 = seq.frames[i0];
     size_t raw0 = (size_t)f0.w * (size_t)f0.h * 4;
     if (_decompScratchCap < raw0) {
@@ -1186,9 +1261,17 @@ typedef struct {
         return;
     }
 
+    if (registered) {
+        // Follow a single recorded drawing up to the half-frame. Occlusions
+        // such as a closing eyelid never acquire a second translucent outline.
+        if (frac > .01f) FishH3DrawTurnCel(&_canvas, f0, _decompScratch, seq.turnMotion, interval, fromNext, frac, liftPt);
+        else FishP25DRenderReliefSequenceFrame(&_canvas, _decompScratch, f0.ox, f0.oy, f0.w, f0.h, 0, 0, 0, liftPt);
+        return;
+    }
+
     // Smooth 60fps sub-frame temporal blend when adjacent frames share bounding size (or blend in common box)
     FishH3CompressedFrame *f1 = seq.frames[i1];
-    if (i1 != i0 && frac > 0.04f && frac < 0.96f) {
+    if (i1 != i0 && frac > 0.04f) {
         int minOx = MIN(f0.ox, f1.ox), minOy = MIN(f0.oy, f1.oy);
         int maxRx = MAX(f0.ox + f0.w, f1.ox + f1.w), maxBy = MAX(f0.oy + f0.h, f1.oy + f1.h);
         int uw = maxRx - minOx, uh = maxBy - minOy;
@@ -1222,6 +1305,13 @@ typedef struct {
     FishP25DRenderReliefSequenceFrame(&_canvas, _decompScratch, f0.ox, f0.oy, f0.w, f0.h, rYaw, rPitch, rRoll, liftPt);
 }
 
+- (void)renderLayeredCharacterAtTime:(double)now {
+    double blinkAge = now - _blinkStart;
+    float blinkAmt = (blinkAge >= 0.0 && blinkAge < 0.19) ? sinf((float)(blinkAge / 0.19 * M_PI)) : 0.0f;
+    FishP25DRenderCharacter(&_canvas, &_p25dAssets, &_p25dSim, now,
+                            CGPointMake(_lookX, _lookY), blinkAmt, (now < _happyPokeUntil), _isDragging);
+}
+
 - (void)renderCenterRestingAtTime:(double)now liftPt:(float)liftPt {
     FishH3ClipSequence *breatheSeq = [self clipNamed:@"idle_breathe"];
     if (breatheSeq.frames.count > 1 && !(now < _happyPokeUntil)) {
@@ -1231,10 +1321,7 @@ typedef struct {
         return;
     }
     if (_p25dAssets.ready) {
-        double blinkAge = now - _blinkStart;
-        float blinkAmt = (blinkAge >= 0.0 && blinkAge < 0.19) ? sinf((float)(blinkAge / 0.19 * M_PI)) : 0.0f;
-        FishP25DRenderCharacter(&_canvas, &_p25dAssets, &_p25dSim, now,
-                                CGPointMake(_lookX, _lookY), blinkAmt, (now < _happyPokeUntil), _isDragging);
+        [self renderLayeredCharacterAtTime:now];
     } else {
         int breathPx = _isDragging ? -16 : (int)lrint(sin(now * 1.9) * 2.0);
         [self renderIdleWithLiveGazeAtTime:now liftPx:breathPx];
@@ -1242,6 +1329,10 @@ typedef struct {
 }
 
 - (void)renderRestingCharacterAtTime:(double)now liftPt:(float)liftPt {
+    if (_p25dAssets.hasMultiView) {
+        [self renderLayeredCharacterAtTime:now];
+        return;
+    }
     FishH3ClipSequence *leftSeq = [self clipNamed:@"look_left"];
     FishH3ClipSequence *rightSeq = [self clipNamed:@"look_right"];
     if (leftSeq.frames.count > 1 && rightSeq.frames.count > 1) {
@@ -1282,6 +1373,52 @@ typedef struct {
     [self renderCenterRestingAtTime:now liftPt:liftPt];
 }
 
+- (void)presentFaceStudyAtTime:(double)now {
+    FishStudyTrack(&_faceStudy, &_canvas, now);
+    FishStudyOutline(&_faceStudy, &_canvas);
+    float work = FishSmooth01(_workTurnProgress);
+    // Leave the four cursor extremes reachable even during the cranking loop.
+    float yaw = _lookX + .36f*work*(1-fabs(_lookX));
+    float pitch = _lookY - .22f*work*(1-fabs(_lookY));
+    float roll = 0, actionClose = 0;
+    double age = now - _blinkStart;
+    float blink = age >= 0 && age < .22 ? sinf(M_PI*age/.22) : 0;
+    if (_activeGesture != FishPuppetGestureNone && _gestureDuration > 0) {
+        float phase = FishClamp01((now - _gestureStart) / _gestureDuration);
+        float arc = sinf(M_PI*phase); arc *= arc;
+        switch (_activeGesture) {
+            case FishPuppetGestureBow:
+                pitch += (-1-pitch)*arc;
+                roll = -.16f*arc;
+                actionClose = FishStudyEase((arc-.22f)/.58f);
+                break;
+            case FishPuppetGestureDoze:
+                pitch += (-.54f-pitch)*arc;
+                roll = .10f*arc;
+                actionClose = FishStudyEase(arc/.38f);
+                break;
+            case FishPuppetGestureWave:
+            case FishPuppetGestureCheer:
+                pitch += (.40f-pitch)*arc;
+                roll = .08f*arc;
+                break;
+            default: break;
+        }
+    }
+    // An interrupted action relinquishes its pose over the same few frames as
+    // a normal exit. Pointer motion already has its own time-based follow.
+    double dt = now - _faceStudy.lastPose;
+    float f = dt>0 && dt<.25 ? -expm1f(-20.f*dt) : 1;
+    _faceStudy.lastPose = now;
+    _faceStudy.actionYaw += (yaw-_lookX-_faceStudy.actionYaw)*f;
+    _faceStudy.actionPitch += (pitch-_lookY-_faceStudy.actionPitch)*f;
+    _faceStudy.actionRoll += (roll-_faceStudy.actionRoll)*f;
+    _faceStudy.actionClose += (actionClose-_faceStudy.actionClose)*f;
+    FishStudyDraw(&_faceStudy, &_canvas, FishClampSym(_lookX+_faceStudy.actionYaw,1),
+                  FishClampSym(_lookY+_faceStudy.actionPitch,1), _faceStudy.actionRoll,
+                  MAX(blink,_faceStudy.actionClose));
+}
+
 - (void)composeStageCanvasAtTime:(double)now {
     memset(_canvas.rgba, 0, (size_t)_canvas.width * (size_t)_canvas.height * 4);
 
@@ -1311,8 +1448,11 @@ typedef struct {
     } else if (_workTurnProgress > 0.001) {
         FishH3ClipSequence *turnSeq = [self clipNamed:@"turn_to_work"];
         if (turnSeq.frames.count > 0) {
-            double fIdxF = _workTurnProgress * (double)(turnSeq.frames.count - 1);
-            [self renderSequenceClip:turnSeq frameFloat:fIdxF looping:NO reliefYaw:seqYaw reliefPitch:seqPitch reliefRoll:seqRoll liftPt:liftPt];
+            // Hold the matching first cel until the resting mesh has handed
+            // off. The recorded turn already contains its own perspective.
+            double phase = MAX(0.0, (_workTurnProgress - FishWorkHandoffEnd) / (1 - FishWorkHandoffEnd));
+            double fIdxF = phase * (double)(turnSeq.frames.count - 1);
+            [self renderSequenceClip:turnSeq frameFloat:fIdxF looping:NO reliefYaw:0 reliefPitch:0 reliefRoll:0 liftPt:liftPt];
             drewSequenceFrame = YES;
         }
     } else if (_activeGesture != FishPuppetGestureNone) {
@@ -1467,6 +1607,12 @@ typedef struct {
 
     CGContextRelease(canvasCtx);
     CGColorSpaceRelease(cs);
+    if (_faceStudy.ready) {
+        // Recorded actions translate the whole head. In a resting illustration
+        // the jaw tracker also moves when different skin pixels become visible.
+        _faceStudy.hairFollowsAnchor=drewSequenceFrame;
+        [self presentFaceStudyAtTime:now];
+    }
 }
 
 #pragma mark - AppKit Drawing
@@ -1484,7 +1630,7 @@ typedef struct {
     CGImageRef frameImg = CGBitmapContextCreateImage(bmp);
 
     CGContextSaveGState(ctx);
-    if (!_isDragging) {
+    if (!_isDragging && !_faceStudy.ready) {
         // Subtle soft ground contact shadow ellipse beneath her planted feet (y = 46pt)
         CGFloat charX = 156.0 - 26.0 * _workTurnProgress;
         CGFloat sw = 76.0 + 18.0 * _workTurnProgress, sh = 11.0;
@@ -1518,7 +1664,8 @@ typedef struct {
             CGContextSetRGBFillColor(ctx, 0.84, 0.95, 1.0, 0.62);
             CGContextSetRGBStrokeColor(ctx, 0.32, 0.58, 0.90, 0.88);
             CGContextSetLineWidth(ctx, 1.4);
-            CGContextFillEllipseInRect(ctx, bRect);
+            if (_faceStudy.ready) CGContextSetRGBStrokeColor(ctx, .33, .37, .43, .52);
+            else CGContextFillEllipseInRect(ctx, bRect);
             CGContextStrokeEllipseInRect(ctx, bRect);
         }
     }
@@ -1546,7 +1693,8 @@ typedef struct {
     int px = (int)lrint(pt.x * _canvas.scale);
     int py = _canvas.height - 1 - (int)lrint(pt.y * _canvas.scale);
     if (px >= 0 && px < _canvas.width && py >= 0 && py < _canvas.height) {
-        if (_canvas.rgba[(py * _canvas.width + px) * 4 + 3] >= 20) return YES;
+        int i = py * _canvas.width + px;
+        return _canvas.rgba[i*4+3] >= 20 || (_faceStudy.ready && _faceStudy.hit[i] >= 20);
     }
     return NO;
 }

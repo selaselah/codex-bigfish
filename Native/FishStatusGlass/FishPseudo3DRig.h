@@ -1,20 +1,5 @@
-// FishPseudo3DRig.h
-// V16 Same-Source 3D-Guided Multi-Texture 2D Mesh Engine for CoFish
-//
-// Solves ALL three multi-texture requirements simultaneously:
-//   1. Zero Small-Angle & Medium-Angle Distortion (`det(J) in [0.82, 1.15]`):
-//      - Smooth Bounded-Slope Raised-Cosine Shared 3D Proxy (`|∇Z| <= 0.65`, zero rim cliffs)
-//        centered on the true cranial & spinal axis (`sx = 324..328`) with anatomically separated
-//        cranial yaw arc (`Z_yawPiv = -30pt`) vs ear-line pitch joint (`Z_pitchPiv = 0pt`).
-//   2. 100% Invariant Color Palette & Character Details Across `-20° .. +24°`:
-//      - Eliminates green-screen despilled/AI-redrawn full-body swaps completely!
-//      - All 13 crisp layers (`WhaleTail`, `BackHair`, `EarL`, `EarR`, `BodyCore`, `ArmL`, `ArmR`,
-//        `HeadClean <-> HeadR`, `Headband`, `BowR`, `Bangs`, `SideLocks`, `Ahoge`) stay active with
-//        100% consistent aqua-turquoise hair tips, left-facing apron whale, collar buttons, bangs slit,
-//        60fps spring physics, live blinks, and non-mirrored top-right iris specular catchlights!
-//   3. Seamless Co-Registered Head Multi-Texture Transition (`HeadC 0° <-> HeadR +21°`):
-//      - `HeadC` and same-source `HeadR` have 0.0/255 RGB difference and `< 0.1px` analytical
-//        jawline/eyelash/socket co-registration on the `36x36` 3D-guided cranial mesh!
+// CoFish layered 2D puppet. Registered left, rest and right face drawings share
+// a head mesh, with the live gaze, blink and secondary motion applied in that pose.
 
 #pragma once
 #import <Foundation/Foundation.h>
@@ -53,6 +38,20 @@ typedef struct {
 } FishV15ProjVert2D;
 
 typedef struct {
+    float x, y;
+} FishTurnOffset;
+
+typedef struct {
+    float yaw;
+    FishP25DLayer face;         // A complete painted head in common texture coordinates
+} FishHeadTurnKey;
+
+typedef struct {
+    int side;
+    float shape, tangent, ink;
+} FishHeadTurnMix;
+
+typedef struct {
     FishV15LayerKind kind;
     const FishP25DLayer *layer;
     int cols, rows;
@@ -61,6 +60,8 @@ typedef struct {
     float *restSx, *restSy;
     float *u, *v;
     float *wLocal, *wAux;
+    FishTurnOffset *turnOffsets[2];
+    FishTurnOffset *turnTangent;
 } FishV15Mesh2D;
 
 typedef struct {
@@ -68,7 +69,9 @@ typedef struct {
     BOOL hasLayeredParts;
     BOOL hasMultiView;
     int srcW, srcH;
-    int mirrorSumX;
+    FishHeadTurnKey headTurns[2];
+    FishP25DLayer restFace;
+    float restYaw;
 
     FishP25DLayer fullBase;
     FishP25DLayer whaleTail;
@@ -81,9 +84,6 @@ typedef struct {
     FishP25DLayer ahoge;
     FishP25DLayer headCore;
     FishP25DLayer headClean;
-    FishP25DLayer headR;
-    FishP25DLayer scleraR;
-    FishP25DLayer blinkR;
     FishP25DLayer headband;
     FishP25DLayer bowR;
     FishP25DLayer bangs;
@@ -92,29 +92,18 @@ typedef struct {
     FishP25DLayer irisL;
     FishP25DLayer irisR;
     FishP25DLayer blinkBand;
+    FishP25DLayer blinkViews[3];
+    FishP25DLayer gazeWarp;
+    FishTex2D gazeScratch;
 
-    // Live eye-composited copies for BOTH `0°` (`liveHeadTex`) and `+21°` (`liveHeadRTex`)!
     FishTex2D *liveHeadTex;
     FishP25DLayer liveHeadLayer;
-    FishTex2D *liveHeadRTex;
-    FishP25DLayer liveHeadRLayer;
 
     // 13 3D-guided 2D layer meshes
     FishV15Mesh2D layerMeshes[FishV15LayerCount];
 
-    // Exact `36 x 36` co-registered 3D cranial mesh for `HeadC (0°) <-> HeadR (+21°)`
-    int hdCols, hdRows;
-    float hdX0, hdY0, hdX1, hdY1;
-    float yawHeadR;
-    float *hdRestX, *hdRestY, *hdRestZ;
-    float *hdSx, *hdSy;
-    float *hdResRX, *hdResRY; // exact stage-space residual `SrcToStagePt(tgtR) - Proj(HeadC, yawHeadR)`
-    float *hdUC, *hdVC, *hdUR, *hdVR;
-
     FishV15ProjVert2D *projScratch;
     int projScratchCap;
-    uint8_t *auxCanvasBuf;
-    size_t auxCanvasCap;
 } FishP25DRigAssets;
 
 typedef struct {
@@ -125,6 +114,7 @@ typedef struct {
     float pelvisYaw, pelvisPitch, hipSwayX, hipTilt, crouchY, jumpY;
     float jumpVel;
     float clipPoseYawBias, clipPosePitchBias, clipPoseRollBias;
+    float artHoming;
 
     float rearWaveX, rearVelX, rearWaveZ, rearVelZ;
     float bangsSwayAng, bangsVelAng;
@@ -489,6 +479,7 @@ static inline void FishV15FreeMesh2D(FishV15Mesh2D *m) {
     free(m->restX); free(m->restY); free(m->restZ);
     free(m->restSx); free(m->restSy);
     free(m->u); free(m->v); free(m->wLocal); free(m->wAux);
+    free(m->turnOffsets[0]); free(m->turnOffsets[1]); free(m->turnTangent);
     memset(m, 0, sizeof(*m));
 }
 
@@ -538,17 +529,158 @@ static inline void FishV15TransformHead(float ux, float uy, float uz,
                                         const FishV15PoseCtx *ctx, const FishP25DSimState *s,
                                         float *ox, float *oy, float *oz);
 
-#pragma mark - Asset Loading & Same-Source Dual-Pose Live Eye Composition
+#pragma mark - Registered face drawings
 
 static inline FishP25DLayer FishP25DLoadLayer(NSDictionary *info, NSString *dir) {
     FishP25DLayer l = {0};
     if (![info isKindOfClass:NSDictionary.class]) return l;
     NSString *f = info[@"file"];
-    if (!f.length) return l;
+    if (![f isKindOfClass:NSString.class] || !f.length) return l;
     l.tex = FishTexLoadPNG([dir stringByAppendingPathComponent:f]);
     l.ox = [info[@"ox"] intValue]; l.oy = [info[@"oy"] intValue];
     l.w  = [info[@"w"] intValue];  l.h  = [info[@"h"] intValue];
+    if (l.tex && (l.w != l.tex->width || l.h != l.tex->height)) {
+        FishTexFree(l.tex);
+        return (FishP25DLayer){0};
+    }
     return l;
+}
+
+static inline FishHeadTurnMix FishSelectHeadTurn(const FishP25DRigAssets *a, float yaw) {
+    FishHeadTurnMix turn = {.side = yaw >= a->restYaw ? 1 : 0};
+    if (!a->hasMultiView) return turn;
+    float span = a->headTurns[turn.side].yaw - a->restYaw;
+    float t = FishP25DClamp((yaw - a->restYaw) / span, 0, 1);
+    turn.shape = t * t * (3 - 2 * t);
+    turn.tangent = span * t * (1 - t) * (1 - t);
+    turn.ink = FishP25DSmoothStep(.26f, .74f, t);
+    return turn;
+}
+
+typedef struct {
+    int x, y, step, cols, rows;
+} FishTurnGrid;
+
+static inline FishTurnOffset FishSampleTurnGrid(const int16_t *pairs, FishTurnGrid grid, float sx, float sy) {
+    float x = FishP25DClamp((sx - grid.x) / grid.step, 0, grid.cols - 1);
+    float y = FishP25DClamp((sy - grid.y) / grid.step, 0, grid.rows - 1);
+    int c = MIN((int)x, grid.cols - 2), r = MIN((int)y, grid.rows - 2);
+    const int16_t *top = pairs + 2 * (r * grid.cols + c);
+    const int16_t *bottom = top + 2 * grid.cols;
+    return (FishTurnOffset){
+        FishP25DLerp(FishP25DLerp(top[0], top[2], x-c), FishP25DLerp(bottom[0], bottom[2], x-c), y-r) / 64.f,
+        FishP25DLerp(FishP25DLerp(top[1], top[3], x-c), FishP25DLerp(bottom[1], bottom[3], x-c), y-r) / 64.f};
+}
+
+static inline float FishTurnSlope(float before, float after) {
+    // Monotone Hermite tangent at the shared drawing. Corners that change
+    // direction stop there; all others have the same velocity on either side.
+    return before * after > 0 ? 2 * before * after / (before + after) : 0;
+}
+
+static inline void FishBindTurnMesh(FishV15Mesh2D *m, FishTurnGrid grid, NSData * __strong const fields[2],
+                                    float leftSpan, float rightSpan) {
+    int n = (m->cols + 1) * (m->rows + 1);
+    if (!m->layer) return;
+    for (int side = 0; side < 2; side++) {
+        const int16_t *field = fields[side].bytes;
+        m->turnOffsets[side] = calloc(n, sizeof(FishTurnOffset));
+        for (int i = 0; i < n; i++) {
+            float sx = m->restSx[i], sy = m->restSy[i];
+            FishTurnOffset offset;
+            switch (m->kind) {
+                case FishV15LayerEarL: offset = (FishTurnOffset){side ? -8 : 5, side ? -18 : -4}; break;
+                case FishV15LayerEarR: offset = (FishTurnOffset){-13, side ? 15 : 4}; break;
+                case FishV15LayerBodyCore: {
+                    float neck = (1 - FishP25DSmoothStep(467, 550, sy)) *
+                        (1 - FishP25DSmoothStep(36, 92, fabsf(sx - 318)));
+                    offset = (FishTurnOffset){(side ? 23 : -8) * neck, 0};
+                    break;
+                }
+                case FishV15LayerAhoge: offset = FishSampleTurnGrid(field, grid, 290, 190); break;
+                case FishV15LayerBackHair: {
+                    float upper = 1 - FishP25DSmoothStep(310, 535, sy);
+                    offset = (FishTurnOffset){(side ? 3 : -4) * upper, 0};
+                    break;
+                }
+                default: offset = FishSampleTurnGrid(field, grid, sx, sy); break;
+            }
+            // Convert a drawing-space distance to the local object plane at this
+            // vertex's depth. Nods, drags and secondary springs act on the result.
+            float scale = (312.f / 672.f) * .88f * (kFishP25DFocal - m->restZ[i]) / kFishP25DFocal;
+            m->turnOffsets[side][i] = (FishTurnOffset){offset.x * scale, -offset.y * scale};
+        }
+    }
+    m->turnTangent = calloc(n, sizeof(FishTurnOffset));
+    for (int i = 0; i < n; i++) {
+        FishTurnOffset l = m->turnOffsets[0][i], r = m->turnOffsets[1][i];
+        m->turnTangent[i] = (FishTurnOffset){FishTurnSlope(l.x / leftSpan, r.x / rightSpan),
+                                            FishTurnSlope(l.y / leftSpan, r.y / rightSpan)};
+    }
+}
+
+static inline FishP25DLayer FishLoadFacePatch(NSDictionary *entry, NSString *dir, FishP25DLayer head) {
+    FishP25DLayer patch = FishP25DLoadLayer(entry, dir);
+    if (patch.tex && (patch.ox < head.ox || patch.oy < head.oy ||
+                      (long)patch.ox + patch.w > head.ox + head.w ||
+                      (long)patch.oy + patch.h > head.oy + head.h)) {
+        FishTexFree(patch.tex);
+        return (FishP25DLayer){0};
+    }
+    return patch;
+}
+
+static inline void FishLoadHeadTurns(FishP25DRigAssets *a, NSString *dir, FishTurnGrid *gridOut, NSData * __strong fields[2]) {
+    if (!a->headClean.tex || !a->hasLayeredParts) return;
+    NSData *data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"face_turns.json"]];
+    NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    if (![manifest isKindOfClass:NSDictionary.class]) return;
+    if ([manifest[@"version"] intValue] != 2) return;
+    NSDictionary *g = manifest[@"grid"];
+    if (![g isKindOfClass:NSDictionary.class]) return;
+    FishTurnGrid grid = {[g[@"x"] intValue], [g[@"y"] intValue], [g[@"step"] intValue],
+                         [g[@"cols"] intValue], [g[@"rows"] intValue]};
+    if (grid.step <= 0 || grid.cols < 2 || grid.rows < 2 || grid.cols > 512 || grid.rows > 512) return;
+
+    a->restYaw = [manifest[@"restDegrees"] floatValue] * (float)(M_PI / 180);
+    FishP25DLayer canvas = {.w = a->srcW, .h = a->srcH};
+    a->restFace = FishLoadFacePatch(manifest[@"rest"], dir, canvas);
+    if (!a->restFace.tex) return;
+    for (int side = 0; side < 2; side++) {
+        NSDictionary *view = manifest[side ? @"right" : @"left"];
+        if (![view isKindOfClass:NSDictionary.class]) return;
+        NSString *file = view[@"offsets"];
+        if (![file isKindOfClass:NSString.class]) return;
+        fields[side] = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:file]];
+        float yaw = [view[@"degrees"] floatValue] * (float)(M_PI / 180);
+        if (!((yaw - a->restYaw) * (side ? 1 : -1) > 0 && fabsf(yaw) < M_PI_2)) return;
+        a->headTurns[side] = (FishHeadTurnKey){yaw, FishLoadFacePatch(view[@"face"], dir, a->restFace)};
+        if (fields[side].length != (size_t)grid.cols * grid.rows * 2 * sizeof(int16_t)) return;
+    }
+    for (int i = 0; i < 2; i++) {
+        FishP25DLayer face = a->headTurns[i].face;
+        if (!face.tex || face.w != a->restFace.w || face.h != a->restFace.h) return;
+    }
+    a->gazeWarp = FishLoadFacePatch(manifest[@"gaze"], dir, a->restFace);
+    if (!a->gazeWarp.tex || a->gazeWarp.w < 2 || a->gazeWarp.h < 2) return;
+    a->gazeScratch = (FishTex2D){a->gazeWarp.w, a->gazeWarp.h, calloc(a->gazeWarp.w * a->gazeWarp.h, 4)};
+    if (!a->gazeScratch.rgba) return;
+    NSArray *blinks = manifest[@"blink"];
+    if ([blinks isKindOfClass:NSArray.class] && blinks.count == 3) {
+        for (int i = 0; i < 3; i++) a->blinkViews[i] = FishLoadFacePatch(blinks[i], dir, a->restFace);
+    }
+    a->hasMultiView = YES;
+    *gridOut = grid;
+    // The head drawing includes the roots of the locks. Leave their lower
+    // lengths on springs and hide the rectangular cut at their original roots.
+    if (a->sideLocks.tex) {
+        for (int y = 0; y < a->sideLocks.h; y++) {
+            float show = FishP25DSmoothStep(399, 443, a->sideLocks.oy + y);
+            if (show >= 1) break;
+            uint8_t *row = a->sideLocks.tex->rgba + y * a->sideLocks.w * 4;
+            for (int x = 0; x < a->sideLocks.w * 4; x++) row[x] = (uint8_t)lrintf(row[x] * show);
+        }
+    }
 }
 
 static inline void FishP25DLoadAssets(FishP25DRigAssets *a, NSString *resDir) {
@@ -560,7 +692,6 @@ static inline void FishP25DLoadAssets(FishP25DRigAssets *a, NSString *resDir) {
     if (![m isKindOfClass:NSDictionary.class]) return;
     a->srcW = [m[@"canvasW"] intValue] ?: 672;
     a->srcH = [m[@"canvasH"] intValue] ?: 896;
-    a->mirrorSumX = 648;
 
     a->fullBase   = FishP25DLoadLayer(m[@"fullBase"],   dir);
     a->whaleTail  = FishP25DLoadLayer(m[@"whaleTail"],  dir);
@@ -583,81 +714,20 @@ static inline void FishP25DLoadAssets(FishP25DRigAssets *a, NSString *resDir) {
     if (dv15) {
         NSDictionary *mv = [NSJSONSerialization JSONObjectWithData:dv15 options:0 error:nil];
         if ([mv isKindOfClass:NSDictionary.class]) {
-            if (mv[@"mirrorSumX"]) a->mirrorSumX = [mv[@"mirrorSumX"] intValue];
             FishP25DLayer earLFull = FishP25DLoadLayer(mv[@"earLFull"], dir);
             if (earLFull.tex) { FishTexFree(a->earL.tex); a->earL = earLFull; }
             a->headClean = FishP25DLoadLayer(mv[@"headClean"], dir);
-            a->headR     = FishP25DLoadLayer(mv[@"headR"],     dir);
-            a->scleraR   = FishP25DLoadLayer(mv[@"scleraR"],   dir);
-            a->blinkR    = FishP25DLoadLayer(mv[@"blinkR"],    dir);
             a->headband  = FishP25DLoadLayer(mv[@"headband"],  dir);
             a->bowR      = FishP25DLoadLayer(mv[@"bowR"],      dir);
-
-            NSDictionary *hg = mv[@"headGrid"];
-            if ([hg isKindOfClass:NSDictionary.class] && a->headClean.tex && a->headR.tex) {
-                a->hdCols   = [hg[@"cols"] intValue];
-                a->hdRows   = [hg[@"rows"] intValue];
-                a->hdX0     = [hg[@"x0"] floatValue]; a->hdY0 = [hg[@"y0"] floatValue];
-                a->hdX1     = [hg[@"x1"] floatValue]; a->hdY1 = [hg[@"y1"] floatValue];
-                a->yawHeadR = [hg[@"yawR"] floatValue];
-
-                int nTot = (a->hdCols + 1) * (a->hdRows + 1);
-                a->hdRestX = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdRestY = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdRestZ = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdSx    = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdSy    = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdResRX = (float *)calloc((size_t)nTot, sizeof(float));
-                a->hdResRY = (float *)calloc((size_t)nTot, sizeof(float));
-                a->hdUC    = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdVC    = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdUR    = (float *)malloc((size_t)nTot * sizeof(float));
-                a->hdVR    = (float *)malloc((size_t)nTot * sizeof(float));
-
-                NSArray *tgtR = hg[@"tgtR"];
-                FishP25DSimState sRefR;
-                FishV15PoseCtx ctxRefR = {0};
-                FishV15MakeRefSimState(a->yawHeadR, &sRefR);
-                FishV15SolveSkeletonPose(&ctxRefR, &sRefR);
-
-                for (int r = 0; r <= a->hdRows; r++) {
-                    float sy = FishP25DLerp(a->hdY0, a->hdY1, (float)r / a->hdRows);
-                    for (int c = 0; c <= a->hdCols; c++) {
-                        int i = r * (a->hdCols + 1) + c;
-                        float sx = FishP25DLerp(a->hdX0, a->hdX1, (float)c / a->hdCols);
-                        float z, wL, wA;
-                        FishV15EvalLayerProxy3D(FishV15LayerHeadClean, sx, sy, &z, &wL, &wA);
-                        CGPoint st = FishP25DSrcToStagePt(sx, sy);
-                        float ux, uy;
-                        FishP25DUnprojectRest3D((float)st.x, (float)st.y, z, &ux, &uy);
-
-                        a->hdRestX[i] = ux; a->hdRestY[i] = uy; a->hdRestZ[i] = z;
-                        a->hdSx[i]    = sx; a->hdSy[i]    = sy;
-
-                        float tRX = sx, tRY = sy;
-                        if (i < (int)tgtR.count) { tRX = [tgtR[i][0] floatValue]; tRY = [tgtR[i][1] floatValue]; }
-
-                        float rx, ry, rz;
-                        FishV15TransformSpine(ux, uy, z, sy, &ctxRefR, &sRefR, &rx, &ry, &rz);
-                        CGPoint pRefR  = FishP25DProject3D(rx, ry, rz);
-                        CGPoint stTgtR = FishP25DSrcToStagePt(tRX, tRY);
-
-                        a->hdResRX[i] = (float)stTgtR.x - (float)pRefR.x;
-                        a->hdResRY[i] = (float)stTgtR.y - (float)pRefR.y;
-
-                        a->hdUC[i] = (sx  - a->headClean.ox) / fmaxf(1.0f, (float)a->headClean.w);
-                        a->hdVC[i] = (sy  - a->headClean.oy) / fmaxf(1.0f, (float)a->headClean.h);
-                        a->hdUR[i] = (tRX - a->headR.ox)     / fmaxf(1.0f, (float)a->headR.w);
-                        a->hdVR[i] = (tRY - a->headR.oy)     / fmaxf(1.0f, (float)a->headR.h);
-                    }
-                }
-                a->hasMultiView = YES;
-            }
         }
     }
 
     a->hasLayeredParts = ((a->headClean.tex || a->headCore.tex) && a->bodyCore.tex && a->backHair.tex);
-    FishP25DLayer eyeHost = a->headClean.tex ? a->headClean : (a->headCore.tex ? a->headCore : a->fullBase);
+    FishTurnGrid grid = {0};
+    NSData *fields[2] = {};
+    FishLoadHeadTurns(a, dir, &grid, fields);
+    FishP25DLayer eyeHost = a->hasMultiView ? a->restFace :
+        (a->headClean.tex ? a->headClean : (a->headCore.tex ? a->headCore : a->fullBase));
     if (eyeHost.tex) {
         a->liveHeadTex = (FishTex2D *)malloc(sizeof(FishTex2D));
         a->liveHeadTex->width  = eyeHost.w;
@@ -669,17 +739,6 @@ static inline void FishP25DLoadAssets(FishP25DRigAssets *a, NSString *resDir) {
         a->liveHeadLayer.tex = a->liveHeadTex;
         a->ready = YES;
     }
-    if (a->headR.tex) {
-        a->liveHeadRTex = (FishTex2D *)malloc(sizeof(FishTex2D));
-        a->liveHeadRTex->width  = a->headR.w;
-        a->liveHeadRTex->height = a->headR.h;
-        size_t szR = (size_t)a->headR.w * a->headR.h * 4;
-        a->liveHeadRTex->rgba = (uint8_t *)malloc(szR);
-        memcpy(a->liveHeadRTex->rgba, a->headR.tex->rgba, szR);
-        a->liveHeadRLayer = a->headR;
-        a->liveHeadRLayer.tex = a->liveHeadRTex;
-    }
-
     if (a->hasLayeredParts) {
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerWhaleTail], FishV15LayerWhaleTail, &a->whaleTail,     20, 14);
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerBackHair],  FishV15LayerBackHair,  &a->backHair,      26, 30);
@@ -688,15 +747,25 @@ static inline void FishP25DLoadAssets(FishP25DRigAssets *a, NSString *resDir) {
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerBodyCore],  FishV15LayerBodyCore,  &a->bodyCore,      26, 32);
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerArmL],      FishV15LayerArmL,      &a->armL,          12, 16);
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerArmR],      FishV15LayerArmR,      &a->armR,          14, 16);
-        FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerHeadClean], FishV15LayerHeadClean, &a->liveHeadLayer, 28, 28);
-        FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerHeadband],  FishV15LayerHeadband,  &a->headband,      24, 16);
-        FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerBowR],      FishV15LayerBowR,      &a->bowR,          10, 10);
-        FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerBangs],     FishV15LayerBangs,     &a->bangs,         24, 20);
+        FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerHeadClean], FishV15LayerHeadClean, &a->liveHeadLayer,
+                              a->hasMultiView ? 54 : 28, a->hasMultiView ? 48 : 28);
+        if (!a->hasMultiView) {
+            FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerHeadband],  FishV15LayerHeadband,  &a->headband,      24, 16);
+            FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerBowR],      FishV15LayerBowR,      &a->bowR,          10, 10);
+            FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerBangs],     FishV15LayerBangs,     &a->bangs,         24, 20);
+        }
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerSideLocks], FishV15LayerSideLocks, &a->sideLocks,     22, 22);
         FishV15InitLayerMesh2D(&a->layerMeshes[FishV15LayerAhoge],     FishV15LayerAhoge,     &a->ahoge,         14, 10);
     }
 
-    int maxV = (a->hdCols + 1) * (a->hdRows + 1);
+    if (a->hasMultiView) {
+        const FishV15LayerKind layers[] = {FishV15LayerHeadClean, FishV15LayerSideLocks, FishV15LayerBodyCore,
+            FishV15LayerEarL, FishV15LayerEarR, FishV15LayerAhoge, FishV15LayerBackHair};
+        for (size_t k = 0; k < sizeof(layers) / sizeof(layers[0]); k++)
+            FishBindTurnMesh(&a->layerMeshes[layers[k]], grid, fields, a->headTurns[0].yaw - a->restYaw,
+                             a->headTurns[1].yaw - a->restYaw);
+    }
+    int maxV = 0;
     for (int k = 0; k < FishV15LayerCount; k++) {
         int nv = (a->layerMeshes[k].cols + 1) * (a->layerMeshes[k].rows + 1);
         if (nv > maxV) maxV = nv;
@@ -707,39 +776,33 @@ static inline void FishP25DLoadAssets(FishP25DRigAssets *a, NSString *resDir) {
 
 static inline void FishP25DFreeAssets(FishP25DRigAssets *a) {
     for (int k = 0; k < FishV15LayerCount; k++) FishV15FreeMesh2D(&a->layerMeshes[k]);
-    free(a->hdRestX); free(a->hdRestY); free(a->hdRestZ);
-    free(a->hdSx); free(a->hdSy);
-    free(a->hdResRX); free(a->hdResRY);
-    free(a->hdUC); free(a->hdVC); free(a->hdUR); free(a->hdVR);
     free(a->projScratch);
-    free(a->auxCanvasBuf);
+    FishTexFree(a->restFace.tex);
+    FishTexFree(a->headTurns[0].face.tex);
+    FishTexFree(a->headTurns[1].face.tex);
+    FishTexFree(a->gazeWarp.tex);
+    free(a->gazeScratch.rgba);
     FishTexFree(a->fullBase.tex);  FishTexFree(a->whaleTail.tex);
     FishTexFree(a->backHair.tex);  FishTexFree(a->earL.tex);
     FishTexFree(a->earR.tex);      FishTexFree(a->bodyCore.tex);
     FishTexFree(a->armL.tex);      FishTexFree(a->armR.tex);
     FishTexFree(a->ahoge.tex);     FishTexFree(a->headCore.tex);
-    FishTexFree(a->headClean.tex); FishTexFree(a->headR.tex);
-    FishTexFree(a->scleraR.tex);   FishTexFree(a->blinkR.tex);
+    FishTexFree(a->headClean.tex);
     FishTexFree(a->headband.tex);  FishTexFree(a->bowR.tex);
     FishTexFree(a->bangs.tex);     FishTexFree(a->sideLocks.tex);
     FishTexFree(a->sockSclera.tex);FishTexFree(a->irisL.tex);
     FishTexFree(a->irisR.tex);     FishTexFree(a->blinkBand.tex);
-    FishTexFree(a->liveHeadTex);   FishTexFree(a->liveHeadRTex);
+    for (int i = 0; i < 3; i++) FishTexFree(a->blinkViews[i].tex);
+    FishTexFree(a->liveHeadTex);
     memset(a, 0, sizeof(*a));
 }
 
-// Composites live cursor-tracking irises & blinks onto a head base (`HeadC` or `HeadR`),
-// keeping `irisL` & `irisR` UN-MIRRORED in both so top-right specular catchlights NEVER flip!
-static inline void FishV16CompositeEyesIntoHead(FishTex2D *dstTex, FishP25DLayer base, FishP25DLayer sm,
-                                                FishP25DLayer ir0, float ir0RestOx, float ir0RestOy, float gx0,
-                                                FishP25DLayer ir1, float ir1RestOx, float ir1RestOy, float gx1,
-                                                float gy, FishP25DLayer bp, float bWeight) {
-    if (!dstTex || !base.tex) return;
-    memcpy(dstTex->rgba, base.tex->rgba, (size_t)base.w * base.h * 4);
-
+// The socket and lids use the same UVs as the registered ink at every angle.
+static inline void FishCompositeIrises(FishTex2D *dstTex, FishP25DLayer base, FishP25DLayer sm,
+                                      FishP25DLayer ir0, float gx0, FishP25DLayer ir1, float gx1, float gy) {
     if (sm.tex) {
         const FishP25DLayer irs[2] = {ir0, ir1};
-        const float oxs[2] = {ir0RestOx, ir1RestOx}, oys[2] = {ir0RestOy, ir1RestOy}, gxs[2] = {gx0, gx1};
+        const float gxs[2] = {gx0, gx1};
         for (int ly = 0; ly < sm.h; ly++) {
             int sy = sm.oy + ly;
             int dy = sy - base.oy;
@@ -755,7 +818,7 @@ static inline void FishV16CompositeEyesIntoHead(FishTex2D *dstTex, FishP25DLayer
 
                 for (int e = 0; e < 2; e++) {
                     if (!irs[e].tex) continue;
-                    float rx = ((float)sx - gxs[e]) - oxs[e], ry = ((float)sy - gy) - oys[e];
+                    float rx = ((float)sx - gxs[e]) - irs[e].ox, ry = ((float)sy - gy) - irs[e].oy;
                     if (rx >= 0.0f && rx <= (float)(irs[e].w - 1) && ry >= 0.0f && ry <= (float)(irs[e].h - 1)) {
                         uint8_t ip[4];
                         FishSampleBilinear(irs[e].tex, rx / (float)fmax(1, irs[e].w - 1), ry / (float)fmax(1, irs[e].h - 1), ip);
@@ -776,6 +839,9 @@ static inline void FishV16CompositeEyesIntoHead(FishTex2D *dstTex, FishP25DLayer
         }
     }
 
+}
+
+static inline void FishCompositeBlink(FishTex2D *dstTex, FishP25DLayer base, FishP25DLayer bp, float bWeight) {
     if (bWeight > 0.01f && bp.tex) {
         for (int ly = 0; ly < bp.h; ly++) {
             int dy = (bp.oy + ly) - base.oy;
@@ -795,30 +861,54 @@ static inline void FishV16CompositeEyesIntoHead(FishTex2D *dstTex, FishP25DLayer
     }
 }
 
-static inline void FishV15UpdateLiveHeadEyes(FishP25DRigAssets *a, CGPoint lookPtr, float headYaw,
-                                             float blinkAmt, BOOL happySmileBlink) {
-    FishP25DLayer baseC = a->headClean.tex ? a->headClean : a->headCore;
-    float scaleL = FishP25DClamp(1.0f + sinf(headYaw) * 0.12f, 0.86f, 1.14f);
-    float scaleR = FishP25DClamp(1.0f - sinf(headYaw) * 0.12f, 0.86f, 1.14f);
-    float gxL = (float)lookPtr.x * 6.6f * scaleL;
-    float gxR = (float)lookPtr.x * 6.6f * scaleR;
-    float gy  = -(float)lookPtr.y * 4.5f;
-    float bWeight = happySmileBlink ? 1.0f : ((blinkAmt > 0.30f) ? fminf(1.0f, (blinkAmt - 0.30f) / 0.42f) : 0.0f);
+static inline void FishShiftPaintedGaze(FishP25DRigAssets *a, float gx, float gy) {
+    if (fabsf(gx) + fabsf(gy) < .015f) return;
+    FishP25DLayer face = a->liveHeadLayer, eye = a->gazeWarp;
+    FishTex2D *scratch = &a->gazeScratch;
+    uint8_t *origin = face.tex->rgba + 4 * ((eye.oy - face.oy) * face.w + eye.ox - face.ox);
+    for (int y = 0; y < eye.h; y++)
+        memcpy(scratch->rgba + y * eye.w * 4, origin + y * face.w * 4, eye.w * 4);
+    for (int y = 0; y < eye.h; y++) {
+        for (int x = 0; x < eye.w; x++) {
+            uint8_t coverage = eye.tex->rgba[(y * eye.w + x) * 4 + 3];
+            if (!coverage) continue;
+            float w = coverage / 255.f;
+            FishSampleBilinear(scratch, (x - gx * w) / (eye.w - 1), (y - gy * w) / (eye.h - 1),
+                               origin + (y * face.w + x) * 4);
+        }
+    }
+}
 
-    FishV16CompositeEyesIntoHead(a->liveHeadTex, baseC, a->sockSclera,
-                                 a->irisL, (float)a->irisL.ox, (float)a->irisL.oy, gxL,
-                                 a->irisR, (float)a->irisR.ox, (float)a->irisR.oy, gxR,
-                                 gy, a->blinkBand, bWeight);
-
-    // For `HeadR (+21°)`: Left eye socket (`[276..326, 380..421]`) hosts UN-MIRRORED `irisR` (`w=48`),
-    // Right eye socket (`[382..424, 386..430]`) hosts UN-MIRRORED `irisL` (`w=42`) -> top-right catchlights stay 100% consistent!
-    if (a->liveHeadRTex && a->headR.tex && a->scleraR.tex) {
-        float mirR_ox = (float)(a->mirrorSumX - (a->irisR.ox + a->irisR.w));
-        float mirL_ox = (float)(a->mirrorSumX - (a->irisL.ox + a->irisL.w));
-        FishV16CompositeEyesIntoHead(a->liveHeadRTex, a->headR, a->scleraR,
-                                     a->irisR, mirR_ox, (float)a->irisR.oy, gxL,
-                                     a->irisL, mirL_ox, (float)a->irisL.oy, gxR,
-                                     gy, a->blinkR, bWeight);
+static inline void FishComposeTurnedHead(FishP25DRigAssets *a, FishHeadTurnMix turn, CGPoint lookPtr,
+                                         float headYaw, float blinkAmt, BOOL happyEyes) {
+    FishP25DLayer base = a->headClean.tex ? a->headClean : a->headCore;
+    FishTex2D *live = a->liveHeadTex;
+    if (a->hasMultiView) base = a->restFace;
+    size_t bytes = (size_t)base.w * base.h * 4;
+    if (a->hasMultiView) {
+        uint8_t *rest = a->restFace.tex->rgba;
+        uint8_t *side = a->headTurns[turn.side].face.tex->rgba;
+        unsigned w = (unsigned)lrintf(256.f * turn.ink);
+        if (w == 0 || w == 256) memcpy(live->rgba, w ? side : rest, bytes);
+        else for (size_t i = 0; i < bytes; i++)
+            live->rgba[i] = (rest[i] * (256 - w) + side[i] * w + 128) >> 8;
+        float relativeLook = FishP25DClamp(lookPtr.x - .72f * headYaw / .315f, -1, 1);
+        FishShiftPaintedGaze(a, relativeLook * 3.1f, -(float)lookPtr.y * 2.1f);
+    } else {
+        memcpy(live->rgba, base.tex->rgba, bytes);
+        FishCompositeIrises(live, base, a->sockSclera, a->irisL, lookPtr.x * 6.6f,
+                            a->irisR, lookPtr.x * 6.6f, -lookPtr.y * 4.5f);
+    }
+    if (a->hasMultiView && !happyEyes && a->blinkViews[0].tex && a->blinkViews[1].tex && a->blinkViews[2].tex) {
+        // Each cel contains one eyelid. The angular mesh moves the partial
+        // and closed drawings with the eye sockets even during a reversal.
+        if (blinkAmt > .24f) {
+            int key = blinkAmt < .47f ? 0 : (blinkAmt < .78f ? 1 : 2);
+            FishCompositeBlink(live, base, a->blinkViews[key], 1);
+        }
+    } else {
+        float closed = happyEyes ? 1 : FishP25DClamp((blinkAmt - .30f) / .42f, 0, 1);
+        FishCompositeBlink(live, base, a->blinkBand, closed);
     }
 }
 
@@ -830,6 +920,7 @@ static inline void FishP25DStepPhysics(FishP25DSimState *s, double now, double d
     float hdt = (float)fmin(0.033, fmax(0.004, dt));
     if (!s->initialized) { memset(s, 0, sizeof(*s)); s->initialized = YES; }
 
+    s->artHoming = homingWeight;
     float live = (1.0f - homingWeight) * (1.0f - homingWeight);
     float idleYaw   = 0.036f * sinf((float)(now * 1.15)) + 0.014f * sinf((float)(now * 2.30));
     float idlePitch = 0.024f * sinf((float)(now * 1.65 + 0.6));
@@ -1081,44 +1172,20 @@ static inline void FishV15TransformSpine(float ux, float uy, float uz, float sy,
                            dYawH, dPitchH, dRollH, ox, oy, oz);
 }
 
-// Bilinearly samples the exact head residual `(resX, resY)` at `(sx, sy)` so `Headband`, `Bangs`, & `SideLocks`
-// stay 100% welded to the `HeadC <-> HeadR` cheek/forehead contours!
-static inline void FishV16SampleHeadResidual(const FishP25DRigAssets *a, float sx, float sy,
-                                             float *outResX, float *outResY) {
-    if (!a->hasMultiView) { *outResX = *outResY = 0.0f; return; }
-    float fx = FishP25DClamp((sx - a->hdX0) / (a->hdX1 - a->hdX0), 0.0f, 1.0f) * a->hdCols;
-    float fy = FishP25DClamp((sy - a->hdY0) / (a->hdY1 - a->hdY0), 0.0f, 1.0f) * a->hdRows;
-    int x0 = MIN(a->hdCols - 1, (int)fx), y0 = MIN(a->hdRows - 1, (int)fy);
-    float tx = fx - x0, ty = fy - y0;
-    int stride = a->hdCols + 1;
-    int i00 = y0 * stride + x0, i10 = i00 + 1, i01 = (y0 + 1) * stride + x0, i11 = i01 + 1;
-    float w00 = (1 - tx)*(1 - ty), w10 = tx*(1 - ty), w01 = (1 - tx)*ty, w11 = tx*ty;
-    *outResX = w00*a->hdResRX[i00] + w10*a->hdResRX[i10] + w01*a->hdResRX[i01] + w11*a->hdResRX[i11];
-    *outResY = w00*a->hdResRY[i00] + w10*a->hdResRY[i10] + w01*a->hdResRY[i01] + w11*a->hdResRY[i11];
-}
-
-static inline void FishV15ProjectLayerMesh(const FishP25DRigAssets *a, const FishV15Mesh2D *m,
-                                           const FishP25DSimState *s, const FishV15PoseCtx *ctx,
-                                           float headCorrScale, float unusedUnify, BOOL unusedRight,
+static inline void FishV15ProjectLayerMesh(const FishV15Mesh2D *m, const FishP25DSimState *s,
+                                           const FishV15PoseCtx *ctx, FishHeadTurnMix turn,
                                            FishV15ProjVert2D *outVerts) {
-    (void)unusedUnify; (void)unusedRight;
     int nV = (m->cols + 1) * (m->rows + 1);
-
-    // Rigid center residual for `Bangs` & `Headband` / `Ahoge` so asymmetric hair details glide smoothly
-    // with the skull without local stretching!
-    float rigidFaceDx = 0.0f, rigidCrownDx = 0.0f;
-    if (headCorrScale > 1e-4f) {
-        float tmpY = 0.0f;
-        FishV16SampleHeadResidual(a, 296.0f, 385.0f, &rigidFaceDx,  &tmpY);
-        FishV16SampleHeadResidual(a, 305.0f, 255.0f, &rigidCrownDx, &tmpY);
-        rigidFaceDx  *= headCorrScale;
-        rigidCrownDx *= headCorrScale;
-    }
-
+    const FishTurnOffset *offsets = m->turnOffsets[turn.side];
     for (int i = 0; i < nV; i++) {
         float lx = m->restX[i], ly = m->restY[i], lz = m->restZ[i];
         float sx = m->restSx[i], sy = m->restSy[i];
         float w = m->wLocal[i], wA = m->wAux[i];
+
+        if (offsets) {
+            lx += offsets[i].x * turn.shape + m->turnTangent[i].x * turn.tangent;
+            ly += offsets[i].y * turn.shape + m->turnTangent[i].y * turn.tangent;
+        }
 
         switch (m->kind) {
             case FishV15LayerBangs: {
@@ -1195,7 +1262,8 @@ static inline void FishV15ProjectLayerMesh(const FishP25DRigAssets *a, const Fis
         float wx = lx, wy = ly, wz = lz;
         switch (m->kind) {
             case FishV15LayerHeadClean: {
-                FishV15TransformSpine(lx, ly, lz, sy, ctx, s, &wx, &wy, &wz);
+                if (offsets) FishV15TransformHead(lx, ly, lz, ctx, s, &wx, &wy, &wz);
+                else FishV15TransformSpine(lx, ly, lz, sy, ctx, s, &wx, &wy, &wz);
                 break;
             }
             case FishV15LayerHeadband:
@@ -1237,47 +1305,7 @@ static inline void FishV15ProjectLayerMesh(const FishP25DRigAssets *a, const Fis
         CGPoint sp = FishP25DProject3DWithW(wx, wy, wz, &invW);
         float px = (float)sp.x, py = (float)sp.y;
 
-        if (headCorrScale > 1e-4f) {
-            if (m->kind == FishV15LayerHeadClean) {
-                float rDx, rDy;
-                FishV16SampleHeadResidual(a, sx, sy, &rDx, &rDy);
-                px += rDx * headCorrScale;
-                py += rDy * headCorrScale;
-            } else if (m->kind == FishV15LayerSideLocks) {
-                // Upper cheek roots follow exact `HeadC <-> HeadR` cheek outline; lower spiral curls stay undistorted!
-                float wUpper = 1.0f - FishP25DSmoothStep(415.0f, 485.0f, sy);
-                float rDx, rDy;
-                FishV16SampleHeadResidual(a, sx, fminf(sy, 435.0f), &rDx, &rDy);
-                px += FishP25DLerp(rigidFaceDx * 0.65f, rDx * headCorrScale, wUpper);
-                py += rDy * headCorrScale * wUpper * 0.5f;
-            } else if (m->kind == FishV15LayerBangs) {
-                px += rigidFaceDx * 0.94f;
-            } else if (m->kind == FishV15LayerHeadband || m->kind == FishV15LayerBowR || m->kind == FishV15LayerAhoge) {
-                px += rigidCrownDx * 0.98f;
-            } else if (m->kind == FishV15LayerBackHair) {
-                px += rigidCrownDx * 0.78f * (1.0f - w);
-            }
-        }
-
         outVerts[i] = (FishV15ProjVert2D){px, py, m->u[i], m->v[i], invW};
-    }
-}
-
-// Projects the `36x36` co-registered cranial mesh for either `liveHeadC` (`useR=NO`) or `liveHeadR` (`useR=YES`)
-static inline void FishV16ProjectCoRegisteredHeadMesh(const FishP25DRigAssets *a, BOOL useR,
-                                                      const FishP25DSimState *s, const FishV15PoseCtx *ctx,
-                                                      float headCorrScale, FishV15ProjVert2D *outVerts) {
-    int nTot = (a->hdCols + 1) * (a->hdRows + 1);
-    const float *uArr = useR ? a->hdUR : a->hdUC;
-    const float *vArr = useR ? a->hdVR : a->hdVC;
-    for (int i = 0; i < nTot; i++) {
-        float wx, wy, wz;
-        FishV15TransformSpine(a->hdRestX[i], a->hdRestY[i], a->hdRestZ[i], a->hdSy[i], ctx, s, &wx, &wy, &wz);
-        float invW = 1.0f;
-        CGPoint sp = FishP25DProject3DWithW(wx, wy, wz, &invW);
-        float px = (float)sp.x + a->hdResRX[i] * headCorrScale;
-        float py = (float)sp.y + a->hdResRY[i] * headCorrScale;
-        outVerts[i] = (FishV15ProjVert2D){px, py, uArr[i], vArr[i], invW};
     }
 }
 
@@ -1286,20 +1314,39 @@ static inline void FishP25DRenderCharacter(FishCanvas2D *canvas, FishP25DRigAsse
                                            CGPoint lookPtr, float blinkAmt, BOOL happyEyes, BOOL isDragging) {
     if (!a->ready || !canvas || !a->hasLayeredParts) return;
 
-    FishV15UpdateLiveHeadEyes(a, lookPtr, s->headYaw, blinkAmt, happyEyes);
+    // The first video frame is the original three-quarter drawing. Home to
+    // its actual view before handing off to an action clip.
+    float artYaw = FishP25DLerp(s->headYaw, a->restYaw, s->artHoming);
+    FishHeadTurnMix turn = FishSelectHeadTurn(a, artYaw);
+    float home = a->hasMultiView ? s->artHoming : 0;
+    CGPoint gaze = CGPointMake(lookPtr.x * (1 - home), lookPtr.y * (1 - home));
+    FishComposeTurnedHead(a, turn, gaze, s->headYaw * (1 - home), blinkAmt * (1 - home), happyEyes && home < .5f);
 
     FishV15PoseCtx ctx = {0};
     ctx.now = now;
     ctx.isDragging = isDragging;
     FishV15SolveSkeletonPose(&ctx, s);
 
-    // Pure coherent 13-layer 3D-guided 2D Mesh projection on the true `sx=301.5` cranial & `sx=308` cervical axis:
-    //   Zero Frankenstein mirrored-face/un-mirrored-hair collisions, zero neck dislocation, zero bald forehead gaps,
-    //   and 100% consistent color tone & details across `-18° .. +18°`!
+    FishP25DSimState headPose = *s;
+    // The drawings already contain the horizontal turn. Apply the remaining
+    // skeleton motion once, including pitch, roll and each accessory's spring.
+    headPose.headYaw = 0;
     for (int k = 0; k < FishV15LayerCount; k++) {
         const FishV15Mesh2D *m = &a->layerMeshes[k];
         if (!m->layer || !m->layer->tex) continue;
-        FishV15ProjectLayerMesh(a, m, s, &ctx, 0.0f, 0.0f, YES, a->projScratch);
+        FishV15ProjectLayerMesh(m, (m->turnTangent && k != FishV15LayerBodyCore) ? &headPose : s, &ctx, turn, a->projScratch);
+        if (home > 0) {
+            // Springs can still carry roll or a hair offset when the video starts.
+            // Converge to the model sheet before the first recorded cel appears.
+            int count = (m->rows + 1) * (m->cols + 1);
+            for (int i = 0; i < count; i++) {
+                CGPoint rest = FishP25DSrcToStagePt(m->restSx[i], m->restSy[i]);
+                FishV15ProjVert2D *v = &a->projScratch[i];
+                v->x = FishP25DLerp(v->x, rest.x, home);
+                v->y = FishP25DLerp(v->y, rest.y, home);
+                v->invW = FishP25DLerp(v->invW, kFishP25DFocal / (kFishP25DFocal - m->restZ[i]), home);
+            }
+        }
         FishV15DrawMeshGrid2D(canvas, m->layer->tex, a->projScratch, m->cols, m->rows);
     }
 }
